@@ -4,11 +4,13 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tarfile
 import tempfile
 import tomllib
+import xml.etree.ElementTree as ET
 import zipfile
 from email.parser import BytesParser
 from pathlib import Path
@@ -18,7 +20,7 @@ PYTHON = "3.14.7"
 
 INSTALLED_CHECK = """
 import importlib, importlib.metadata as m, json, pathlib, sys
-name, version, artifact, expected_plugins = sys.argv[1:]
+name, version, artifact, expected_entries = sys.argv[1:]
 assert m.version(name) == version
 distribution = m.distribution(name)
 direct = json.loads(distribution.read_text('direct_url.json') or '{}')
@@ -26,9 +28,11 @@ assert pathlib.Path.from_uri(direct['url']).samefile(artifact)
 module = importlib.import_module(name.replace('-', '_'))
 location = pathlib.Path(module.__file__).resolve()
 assert location.is_relative_to(pathlib.Path(sys.prefix).resolve())
-plugins = distribution.entry_points.select(group="toolframe.plugins")
-assert {entry.name: entry.value for entry in plugins} == json.loads(expected_plugins)
-for entry in plugins:
+entries = {}
+for entry in distribution.entry_points:
+    entries.setdefault(entry.group, {})[entry.name] = entry.value
+assert entries == json.loads(expected_entries), entries
+for entry in distribution.entry_points:
     entry.load()
 print(json.dumps({'name': name, 'version': version, 'module': str(location),
                   'entry_points': len(distribution.entry_points)}))
@@ -57,6 +61,9 @@ def main():
     args = parser.parse_args()
     document = tomllib.loads((ROOT / "pyproject.toml").read_text())
     project = document["project"]
+    entries = dict(project.get("entry-points", {}))
+    if "scripts" in project:
+        entries["console_scripts"] = project["scripts"]
     if args.release_ref and args.release_ref != f"refs/tags/v{project['version']}":
         parser.error(f"Release requires refs/tags/v{project['version']}")
     links = [
@@ -105,9 +112,7 @@ def main():
                 project["name"],
                 project["version"],
                 artifact,
-                json.dumps(
-                    project.get("entry-points", {}).get("toolframe.plugins", {})
-                ),
+                json.dumps(entries),
                 cwd=work,
             )
             return python
@@ -142,6 +147,7 @@ def main():
                 "--basetemp",
                 ROOT / "build/release-tests",
                 "tests/test_harness_process.py",
+                "tests/test_harness_http.py",
                 "tests/test_pytest_plugin.py",
             )
             return
@@ -207,11 +213,48 @@ def main():
             *links,
             requirement,
             *development,
+            "toolframe-core==0.8.5",
         )
         run("uv", "pip", "check", "--python", python)
         if not args.skip_lint:
             run(python, "-I", "-m", "ruff", "check", "src", "tests", "scripts")
+        fixtures = work / "fixture-wheels"
+        run(
+            "uv",
+            "tool",
+            "run",
+            "--python",
+            PYTHON,
+            "--from",
+            "pip==26.3",
+            "pip",
+            "download",
+            "--only-binary=:all:",
+            "--no-deps",
+            "--dest",
+            fixtures,
+            *links,
+            "toolframe-sql-sqlite==0.4.2",
+        )
+        run(
+            "uv",
+            "build",
+            "--no-sources",
+            "--wheel",
+            "--python",
+            PYTHON,
+            "--out-dir",
+            fixtures,
+            ROOT / "tests/assets/service-plugin",
+        )
+        (storage,) = fixtures.glob("toolframe_sql_sqlite-*.whl")
+        (fixture,) = fixtures.glob("toolframe_testkit_fixture-*.whl")
+        env.update(
+            TOOLFRAME_TESTKIT_STORAGE_WHEEL=str(storage),
+            TOOLFRAME_TESTKIT_FIXTURE_WHEEL=str(fixture),
+        )
         (ROOT / "build").mkdir(exist_ok=True)
+        report = work / "pytest.xml"
         run(
             python,
             "-I",
@@ -222,7 +265,19 @@ def main():
             ROOT / "build/release-tests",
             "-p",
             "no:cacheprovider",
+            "-p",
+            "toolframe_testkit.pytest_plugin",
+            "--toolframe-core-command",
+            shlex.quote(str(python.with_name("toolframe-core"))),
+            "--toolframe-find-links",
+            fixtures,
+            "--toolframe-output-directory",
+            ROOT / "build/release-tests/installed-core/build",
+            f"--junitxml={report}",
+            "tests",
         )
+        if ET.parse(report).find(".//testcase/skipped") is not None:
+            raise SystemExit("Package validation requires every test to run")
 
         for name, artifact in (("wheel-consumer", wheel), ("sdist-consumer", sdist)):
             check_consumer(name, artifact)
