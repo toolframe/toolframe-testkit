@@ -62,9 +62,10 @@ production wheel.
 
 ## Installed Core run
 
-The installed integration test is opt-in and requires explicitly built storage
-and fixture wheels. Set their paths and pass the installed Core command and
-wheel links:
+The [release validation command](releasing.md#validate) exercises the installed
+Core scenario using the published Core and SQLite provider and builds the
+records fixture. To test a specific set of local wheels, set their paths and
+pass the installed Core command and wheel directory:
 
 Install the matching Core command into the same environment after its Core,
 Cordis, and SDK wheels are in the wheelhouse:
@@ -114,9 +115,8 @@ requires the separate Core and plugin wheels described above.
 
 ## Environment boundaries
 
-Support evidence so far is limited to a macOS ARM64 environment with an
-installed Python Core command. Dashboard and MCP provider flows, federated or
-password-grant authentication, binary launchers, PostgreSQL, Windows, and
-Linux execution remain untested. Keep such checks as explicit
-environment-specific tests rather than turning this result into a broader
-support claim.
+Ubuntu CI exercises the installed Python Core command with SQLite. The macOS
+job exercises the process harness, loopback HTTP polling and pytest fixture
+lifecycle. Dashboard and MCP provider flows, federated and password-grant
+authentication, binary launchers, PostgreSQL and Windows require their own
+environments.

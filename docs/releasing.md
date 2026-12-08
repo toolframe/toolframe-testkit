@@ -17,7 +17,20 @@ The output must be new or empty. Before dependencies are published, append
 `--wheelhouse /path/to/matching-wheels`. The check builds wheel and sdist, checks
 metadata and licenses, runs Ruff and package tests against an installed wheel,
 and installs each distribution into a separate fresh consumer environment.
-Optional database/service integrations require their documented fixtures.
+
+Ubuntu runs the full package validation and supplies the release artifacts. It
+starts an installed Core process with the published SQLite provider and the
+repository’s records fixture. The scenario exercises HTTP authorization, schema
+validation, plugin reload and data retention. A skipped test fails validation.
+macOS installs the same wheel and checks the process harness, loopback HTTP
+polling and pytest fixture lifecycle.
+PRs and pushes to main run Ruff in `quality.yml`. Manual validation and
+releases run Ruff in the package validation script. To run the macOS check locally,
+pass the directory containing the wheel.
+
+```sh
+python3.14 scripts/validate_release.py --check-wheel build/release-dist
+```
 
 Publish any newly required SDK version before the plugin. Compatible Core or SDK
 updates alone do not require a plugin release. The pytest extra is installed with `toolframe-testkit[pytest]`. The coordinated order and native CLI channels are documented in

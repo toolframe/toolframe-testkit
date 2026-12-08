@@ -4,11 +4,13 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tarfile
 import tempfile
 import tomllib
+import xml.etree.ElementTree as ET
 import zipfile
 from email.parser import BytesParser
 from pathlib import Path
@@ -16,20 +18,54 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = "3.14.7"
 
+INSTALLED_CHECK = """
+import importlib, importlib.metadata as m, json, pathlib, sys
+name, version, artifact, expected_entries = sys.argv[1:]
+assert m.version(name) == version
+distribution = m.distribution(name)
+direct = json.loads(distribution.read_text('direct_url.json') or '{}')
+assert pathlib.Path.from_uri(direct['url']).samefile(artifact)
+module = importlib.import_module(name.replace('-', '_'))
+location = pathlib.Path(module.__file__).resolve()
+assert location.is_relative_to(pathlib.Path(sys.prefix).resolve())
+entries = {}
+for entry in distribution.entry_points:
+    entries.setdefault(entry.group, {})[entry.name] = entry.value
+assert entries == json.loads(expected_entries), entries
+for entry in distribution.entry_points:
+    entry.load()
+print(json.dumps({'name': name, 'version': version, 'module': str(location),
+                  'entry_points': len(distribution.entry_points)}))
+"""
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", required=True, type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--output", type=Path, help="Build and validate the release in this directory"
+    )
+    mode.add_argument(
+        "--check-wheel",
+        type=Path,
+        metavar="DIST",
+        help="Test the wheel from a prior build",
+    )
     parser.add_argument("--wheelhouse", action="append", type=Path, default=[])
+    parser.add_argument(
+        "--skip-lint",
+        action="store_true",
+        help="Use the separate CI code-quality check",
+    )
     parser.add_argument("--release-ref", default="")
     args = parser.parse_args()
     document = tomllib.loads((ROOT / "pyproject.toml").read_text())
     project = document["project"]
+    entries = dict(project.get("entry-points", {}))
+    if "scripts" in project:
+        entries["console_scripts"] = project["scripts"]
     if args.release_ref and args.release_ref != f"refs/tags/v{project['version']}":
         parser.error(f"Release requires refs/tags/v{project['version']}")
-    output = args.output.resolve()
-    if output.exists() and any(output.iterdir()):
-        parser.error("--output must be absent or empty")
     links = [
         part
         for path in args.wheelhouse
@@ -55,6 +91,70 @@ def main():
             run("uv", "venv", "--python", PYTHON, path)
             return path / "bin/python"
 
+        def check_consumer(name, artifact):
+            python = environment(name)
+            run(
+                "uv",
+                "pip",
+                "install",
+                "--python",
+                python,
+                "--no-sources",
+                *links,
+                artifact,
+            )
+            run("uv", "pip", "check", "--python", python)
+            run(
+                python,
+                "-I",
+                "-c",
+                INSTALLED_CHECK,
+                project["name"],
+                project["version"],
+                artifact,
+                json.dumps(entries),
+                cwd=work,
+            )
+            return python
+
+        if args.check_wheel is not None:
+            wheels = list(args.check_wheel.resolve().glob("*.whl"))
+            if len(wheels) != 1:
+                parser.error(
+                    "--check-wheel requires a directory containing exactly one wheel"
+                )
+            wheel = wheels[0]
+            python = check_consumer("wheel-consumer", wheel)
+            run(
+                "uv",
+                "pip",
+                "install",
+                "--python",
+                python,
+                "--no-sources",
+                *links,
+                f"{wheel}[pytest]",
+            )
+            (ROOT / "build").mkdir(exist_ok=True)
+            run(
+                python,
+                "-I",
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "--basetemp",
+                ROOT / "build/release-tests",
+                "tests/test_harness_process.py",
+                "tests/test_harness_http.py",
+                "tests/test_pytest_plugin.py",
+            )
+            return
+
+        output = args.output.resolve()
+        if output.exists() and any(output.iterdir()):
+            parser.error("--output must be absent or empty")
         dist = work / "dist"
         run("uv", "build", "--no-sources", "--python", PYTHON, "--out-dir", dist, ROOT)
         (wheel,) = dist.glob("*.whl")
@@ -113,10 +213,48 @@ def main():
             *links,
             requirement,
             *development,
+            "toolframe-core==0.8.5",
         )
         run("uv", "pip", "check", "--python", python)
-        run(python, "-I", "-m", "ruff", "check", "src", "tests", "scripts")
+        if not args.skip_lint:
+            run(python, "-I", "-m", "ruff", "check", "src", "tests", "scripts")
+        fixtures = work / "fixture-wheels"
+        run(
+            "uv",
+            "tool",
+            "run",
+            "--python",
+            PYTHON,
+            "--from",
+            "pip==26.3",
+            "pip",
+            "download",
+            "--only-binary=:all:",
+            "--no-deps",
+            "--dest",
+            fixtures,
+            *links,
+            "toolframe-sql-sqlite==0.4.2",
+        )
+        run(
+            "uv",
+            "build",
+            "--no-sources",
+            "--wheel",
+            "--python",
+            PYTHON,
+            "--out-dir",
+            fixtures,
+            ROOT / "tests/assets/service-plugin",
+        )
+        (storage,) = fixtures.glob("toolframe_sql_sqlite-*.whl")
+        (fixture,) = fixtures.glob("toolframe_testkit_fixture-*.whl")
+        env.update(
+            TOOLFRAME_TESTKIT_STORAGE_WHEEL=str(storage),
+            TOOLFRAME_TESTKIT_FIXTURE_WHEEL=str(fixture),
+        )
         (ROOT / "build").mkdir(exist_ok=True)
+        report = work / "pytest.xml"
         run(
             python,
             "-I",
@@ -127,40 +265,22 @@ def main():
             ROOT / "build/release-tests",
             "-p",
             "no:cacheprovider",
+            "-p",
+            "toolframe_testkit.pytest_plugin",
+            "--toolframe-core-command",
+            shlex.quote(str(python.with_name("toolframe-core"))),
+            "--toolframe-find-links",
+            fixtures,
+            "--toolframe-output-directory",
+            ROOT / "build/release-tests/installed-core/build",
+            f"--junitxml={report}",
+            "tests",
         )
+        if ET.parse(report).find(".//testcase/skipped") is not None:
+            raise SystemExit("Package validation requires every test to run")
 
-        smoke = """
-import importlib, importlib.metadata as m, json, pathlib, sys
-name, version = sys.argv[1:]
-assert m.version(name) == version
-distribution = m.distribution(name)
-direct = json.loads(distribution.read_text('direct_url.json') or '{}')
-assert not direct.get('dir_info', {}).get('editable', False)
-module = importlib.import_module(name.replace('-', '_'))
-location = pathlib.Path(module.__file__).resolve()
-assert location.is_relative_to(pathlib.Path(sys.prefix).resolve())
-for entry in distribution.entry_points:
-    if entry.group == "toolframe.plugins":
-        entry.load()
-print(json.dumps({'name': name, 'version': version, 'module': str(location),
-                  'entry_points': len(distribution.entry_points)}))
-"""
         for name, artifact in (("wheel-consumer", wheel), ("sdist-consumer", sdist)):
-            python = environment(name)
-            run(
-                "uv",
-                "pip",
-                "install",
-                "--python",
-                python,
-                "--no-sources",
-                *links,
-                artifact,
-            )
-            run("uv", "pip", "check", "--python", python)
-            run(
-                python, "-I", "-c", smoke, project["name"], project["version"], cwd=work
-            )
+            check_consumer(name, artifact)
         output.mkdir(parents=True, exist_ok=True)
         for artifact in (wheel, sdist):
             shutil.copy2(artifact, output / artifact.name)
