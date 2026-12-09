@@ -18,7 +18,7 @@ Use it as a development dependency in your plugin test suite.
 Use Python 3.14+ in your plugin's test environment:
 
 ```sh
-python -m pip install 'toolframe-testkit[pytest]==0.2.1'
+python -m pip install 'toolframe-testkit[pytest]'
 ```
 
 Import your plugin's exported definition and validate it:

@@ -72,11 +72,13 @@ Cordis, and SDK wheels are in the wheelhouse:
 
 ```sh
 uv pip install --python .venv/bin/python --find-links build/wheelhouse \
-  toolframe-core==0.7.0
+  'toolframe-core>=0.7,<1'
 ```
 
 ```sh
-export TOOLFRAME_TESTKIT_STORAGE_WHEEL="$PWD/build/wheelhouse/toolframe_sql_sqlite-0.4.0-py3-none-any.whl"
+set -- "$PWD"/build/wheelhouse/toolframe_sql_sqlite-*.whl
+test "$#" = 1 && test -f "$1"
+export TOOLFRAME_TESTKIT_STORAGE_WHEEL="$1"
 export TOOLFRAME_TESTKIT_FIXTURE_WHEEL="$PWD/build/wheelhouse/toolframe_testkit_fixture-0.1.0-py3-none-any.whl"
 .venv/bin/python -m pytest tests/test_installed_core.py \
   --toolframe-core-command "$PWD/.venv/bin/toolframe-core" \

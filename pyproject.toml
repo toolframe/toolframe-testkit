@@ -43,3 +43,7 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.uv.sources]
 toolframe-sdk = { path = "../toolframe-sdk", editable = true }
+
+[tool.toolframe-compatibility]
+application-dependencies = ["toolframe-core>=0.7,<1", "toolframe-sql-sqlite>=0.4,<1"]
+separate-application = true
