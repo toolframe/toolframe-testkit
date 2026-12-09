@@ -7,39 +7,15 @@ through the `[pytest]` extra. Python 3.14 or newer is required. Consumer-style i
 
 ## Local environment
 
-Build the SDK and sibling wheels first, then create a local environment and
-install the package with the development tools. The install must use the
-wheelhouse so uv does not select an unrelated source checkout:
+Install the current checkout with its development tools and published
+dependencies. Build the service plugin fixture for the clean-install check.
 
 ```sh
 mkdir -p build/wheelhouse
-```
-
-When testing sibling development checkouts, build their wheels into a local,
-ignored wheelhouse. These commands are for a sibling checkout layout and are
-deliberately explicit about `--no-sources`:
-
-```sh
-uv build --no-sources --wheel --out-dir build/wheelhouse \
-  ../toolframe-sdk/.worktrees/plugin-services
-uv build --no-sources --wheel --out-dir build/wheelhouse \
-  ../fastapi-cordis
-uv build --no-sources --wheel --out-dir build/wheelhouse \
-  ../toolframe-core
-uv build --no-sources --wheel --out-dir build/wheelhouse \
-  ../toolframe-sql-sqlite
+uv venv --python 3.14 .venv
+uv pip install --python .venv/bin/python --no-sources --group dev -e '.[pytest]'
 uv build --no-sources --wheel --out-dir build/wheelhouse \
   tests/assets/service-plugin
-```
-
-The sibling paths above are local development commands. They are not package
-metadata and should not be copied into consumer projects. After building the
-SDK wheel, install the development environment:
-
-```sh
-uv venv .venv
-uv pip install --python .venv/bin/python --find-links build/wheelhouse \
-  -e '.[pytest]' pytest ruff build hatchling
 ```
 
 ## Checks
@@ -64,20 +40,20 @@ production wheel.
 
 The [release validation command](releasing.md#validate) exercises the installed
 Core scenario using the published Core and SQLite provider and builds the
-records fixture. To test a specific set of local wheels, set their paths and
-pass the installed Core command and wheel directory:
-
-Install the matching Core command into the same environment after its Core,
-Cordis, and SDK wheels are in the wheelhouse:
+records fixture. To test sibling development checkouts, build their wheels in
+the same directory as the fixture and install those exact files.
 
 ```sh
-uv pip install --python .venv/bin/python --find-links build/wheelhouse \
-  'toolframe-core>=0.7,<1'
+for project in toolframe-sdk fastapi-cordis toolframe-core toolframe-sql-sqlite; do
+  uv build --no-sources --wheel --out-dir build/wheelhouse "../$project"
+done
+uv pip install --python .venv/bin/python build/wheelhouse/toolframe_core-*.whl \
+  build/wheelhouse/toolframe_sdk-*.whl build/wheelhouse/fastapi_cordis-*.whl
 ```
 
 ```sh
 set -- "$PWD"/build/wheelhouse/toolframe_sql_sqlite-*.whl
-test "$#" = 1 && test -f "$1"
+test "$#" = 1 && test -f "$1" || exit 1
 export TOOLFRAME_TESTKIT_STORAGE_WHEEL="$1"
 export TOOLFRAME_TESTKIT_FIXTURE_WHEEL="$PWD/build/wheelhouse/toolframe_testkit_fixture-0.1.0-py3-none-any.whl"
 .venv/bin/python -m pytest tests/test_installed_core.py \
@@ -99,16 +75,18 @@ The same scenario can run outside pytest with
 
 ## Clean-install smoke
 
-Build a wheel with `uv build --no-sources`. The repository's
-`scripts/smoke_wheel.py` command accepts the built testkit wheel, fixture wheel,
-find-links directory, and output directory:
+Build the current testkit wheel in a fresh directory. Run the smoke check with
+that wheel and the service plugin fixture built above.
 
 ```sh
+mkdir -p build
+wheel_dir=$(mktemp -d build/testkit-wheel.XXXXXX)
+uv build --no-sources --wheel --out-dir "$wheel_dir"
 .venv/bin/python scripts/smoke_wheel.py \
-  --wheel dist/toolframe_testkit-0.1.2-py3-none-any.whl \
+  --wheel "$wheel_dir"/toolframe_testkit-*.whl \
   --fixture-wheel build/wheelhouse/toolframe_testkit_fixture-0.1.0-py3-none-any.whl \
   --find-links build/wheelhouse \
-  --output build/wheel-smoke
+  --output "$wheel_dir/smoke"
 ```
 
 It creates a fresh virtual environment, checks metadata and imports, and runs
