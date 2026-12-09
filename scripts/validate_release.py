@@ -266,10 +266,25 @@ def main():
         run("uv", "pip", "check", "--python", core)
         env["UV_CONSTRAINT"] = str(latest)
         fixtures = work / "fixture-wheels"
-        fixtures.mkdir()
-        for name in ("toolframe_sql_sqlite", "toolframe_sdk"):
-            (selected,) = (application / "wheels").glob(f"{name}-*.whl")
-            shutil.copy2(selected, fixtures / selected.name)
+        run(
+            "uv",
+            "tool",
+            "run",
+            "--python",
+            PYTHON,
+            "--from",
+            "pip==26.3",
+            "pip",
+            "download",
+            "--only-binary=:all:",
+            "--dest",
+            fixtures,
+            "--constraint",
+            pinned,
+            *links,
+            "toolframe-sql-sqlite",
+        )
+        (sdk,) = fixtures.glob("toolframe_sdk-*.whl")
         run(
             "uv",
             "build",
@@ -302,7 +317,14 @@ def main():
             "-p",
             "toolframe_testkit.pytest_plugin",
             "--toolframe-core-command",
-            shlex.quote(str(core.with_name("toolframe-core"))),
+            shlex.join(
+                (
+                    "env",
+                    "TOOLFRAME_OFFLINE=1",
+                    f"TOOLFRAME_SDK_WHEEL={sdk}",
+                    str(core.with_name("toolframe-core")),
+                )
+            ),
             "--toolframe-find-links",
             fixtures,
             "--toolframe-output-directory",
@@ -315,6 +337,12 @@ def main():
 
         for name, artifact in (("wheel-consumer", wheel), ("sdist-consumer", sdist)):
             check_consumer(name, artifact)
+        hashes = {
+            p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (wheel, sdist)
+        }
+        (selections / "SHA256SUMS").write_text(
+            "".join(f"{digest}  {filename}\n" for filename, digest in hashes.items())
+        )
         shutil.copytree(selections, saved, dirs_exist_ok=True)
         output.mkdir(parents=True, exist_ok=True)
         for artifact in (wheel, sdist):
@@ -325,10 +353,7 @@ def main():
                     "package": project["name"],
                     "version": project["version"],
                     "passed": True,
-                    "sha256": {
-                        p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                        for p in (wheel, sdist)
-                    },
+                    "sha256": hashes,
                 },
                 indent=2,
             )

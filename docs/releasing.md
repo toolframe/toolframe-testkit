@@ -18,11 +18,13 @@ holds a manifest of selected PyPI package versions and wheel SHA-256 hashes.
 Ubuntu resolves compatible stable releases and verifies the candidate wheel
 and sdist in fresh consumer environments. macOS and the latest SDK check
 consume the same candidate and verified PyPI wheels. The minimum SDK check
-uses the declared lower bound. Each distribution retains its own SHA-256.
+uses the declared lower bound. Before upload, the publish job checks the wheel and sdist against the
+producer’s `SHA256SUMS` and rejects extra files.
 
 Ubuntu runs the full package validation and supplies the release artifacts. It
 starts Core in a separate environment with its compatible SDK, the published SQLite provider and the
-repository’s records fixture. The scenario exercises HTTP authorization, schema
+repository’s records fixture. Its workers install the selected SDK from an
+offline wheelhouse. The scenario exercises HTTP authorization, schema
 validation, plugin reload and data retention. A skipped test fails validation.
 macOS installs the same wheel and checks the process harness, loopback HTTP
 polling and pytest fixture lifecycle.
