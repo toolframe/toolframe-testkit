@@ -13,14 +13,18 @@ Run from the repository with Python 3.14.7 and uv 0.12.8:
 python3.14 scripts/validate_release.py --output build/release-dist
 ```
 
-The output must be new or empty. Before dependencies are published, append
-`--wheelhouse /path/to/matching-wheels`. The check builds wheel and sdist, checks
-metadata and licenses, runs Ruff and package tests against an installed wheel,
-and installs each distribution into a separate fresh consumer environment.
+The output directory and its `-pypi` sibling must be new or empty. The latter
+holds a manifest of selected PyPI package versions and wheel SHA-256 hashes.
+Ubuntu resolves compatible stable releases and verifies the candidate wheel
+and sdist in fresh consumer environments. macOS and the latest SDK check
+consume the same candidate and verified PyPI wheels. The minimum SDK check
+uses the declared lower bound. Before upload, the publish job checks the wheel and sdist against the
+producer’s `SHA256SUMS` and rejects extra files.
 
 Ubuntu runs the full package validation and supplies the release artifacts. It
-starts an installed Core process with the published SQLite provider and the
-repository’s records fixture. The scenario exercises HTTP authorization, schema
+starts Core in a separate environment with its compatible SDK, the published SQLite provider and the
+repository’s records fixture. Its workers install the selected SDK from an
+offline wheelhouse. The scenario exercises HTTP authorization, schema
 validation, plugin reload and data retention. A skipped test fails validation.
 macOS installs the same wheel and checks the process harness, loopback HTTP
 polling and pytest fixture lifecycle.
@@ -53,12 +57,6 @@ If publishing from another owner, use that actual owner in the publisher binding
 Follow [PyPI's Trusted Publishing guide](https://docs.pypi.org/trusted-publishers/using-a-publisher/).
 Only the publishing job receives `id-token: write`; no PyPI API-token secret is
 needed. Configure environment reviewers and release-tag protections as appropriate.
-
-Jobs that fetch sibling repositories support the optional read-only
-`TOOLFRAME_READ_TOKEN` GitHub secret. It must be able to read those repositories
-while they are private. Public siblings require no extra token; secrets are not
-available to untrusted fork PRs. `TOOLFRAME_REPOSITORY_OWNER` overrides the trusted
-sibling owner where the workflow exposes that variable.
 
 ## Publish and verify
 

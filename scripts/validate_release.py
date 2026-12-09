@@ -15,6 +15,8 @@ import zipfile
 from email.parser import BytesParser
 from pathlib import Path
 
+import ci_dependencies
+
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = "3.14.7"
 
@@ -57,8 +59,18 @@ def main():
         action="store_true",
         help="Use the separate CI code-quality check",
     )
+    parser.add_argument(
+        "--selection-dir",
+        type=Path,
+        help="Save or consume the PyPI selections for this candidate",
+    )
     parser.add_argument("--release-ref", default="")
     args = parser.parse_args()
+    distribution_dir = (args.output or args.check_wheel).resolve()
+    saved = (
+        args.selection_dir
+        or distribution_dir.with_name(distribution_dir.name + "-pypi")
+    ).resolve()
     document = tomllib.loads((ROOT / "pyproject.toml").read_text())
     project = document["project"]
     entries = dict(project.get("entry-points", {}))
@@ -123,6 +135,11 @@ def main():
                 parser.error(
                     "--check-wheel requires a directory containing exactly one wheel"
                 )
+            env["UV_CONSTRAINT"] = str(
+                ci_dependencies.constraints(
+                    saved / "latest", wheels[0], work / "published.txt"
+                )
+            )
             wheel = wheels[0]
             python = check_consumer("wheel-consumer", wheel)
             run(
@@ -159,6 +176,17 @@ def main():
         run("uv", "build", "--no-sources", "--python", PYTHON, "--out-dir", dist, ROOT)
         (wheel,) = dist.glob("*.whl")
         (sdist,) = dist.glob("*.tar.gz")
+        if saved.exists() and any(saved.iterdir()):
+            parser.error(
+                "The directory for new PyPI selections must be absent or empty"
+            )
+        selections = work / "pypi"
+        for mode in ("latest", "application"):
+            ci_dependencies.resolve(selections / mode, wheel, mode)
+        latest = ci_dependencies.constraints(
+            selections / "latest", wheel, work / "published.txt"
+        )
+        env["UV_CONSTRAINT"] = str(latest)
         with zipfile.ZipFile(wheel) as bundle:
             names = bundle.namelist()
             metadata = BytesParser().parsebytes(
@@ -213,11 +241,30 @@ def main():
             *links,
             requirement,
             *development,
-            "toolframe-core==0.8.5",
         )
         run("uv", "pip", "check", "--python", python)
         if not args.skip_lint:
             run(python, "-I", "-m", "ruff", "check", "src", "tests", "scripts")
+        application = selections / "application"
+        pinned = ci_dependencies.constraints(
+            application, wheel, work / "application.txt", application=True
+        )
+        env["UV_CONSTRAINT"] = str(pinned)
+        core = environment("installed-core")
+        run(
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            core,
+            "--no-sources",
+            "--constraint",
+            pinned,
+            *links,
+            "toolframe-core",
+        )
+        run("uv", "pip", "check", "--python", core)
+        env["UV_CONSTRAINT"] = str(latest)
         fixtures = work / "fixture-wheels"
         run(
             "uv",
@@ -230,12 +277,14 @@ def main():
             "pip",
             "download",
             "--only-binary=:all:",
-            "--no-deps",
             "--dest",
             fixtures,
+            "--constraint",
+            pinned,
             *links,
-            "toolframe-sql-sqlite==0.4.2",
+            "toolframe-sql-sqlite",
         )
+        (sdk,) = fixtures.glob("toolframe_sdk-*.whl")
         run(
             "uv",
             "build",
@@ -268,7 +317,14 @@ def main():
             "-p",
             "toolframe_testkit.pytest_plugin",
             "--toolframe-core-command",
-            shlex.quote(str(python.with_name("toolframe-core"))),
+            shlex.join(
+                (
+                    "env",
+                    "TOOLFRAME_OFFLINE=1",
+                    f"TOOLFRAME_SDK_WHEEL={sdk}",
+                    str(core.with_name("toolframe-core")),
+                )
+            ),
             "--toolframe-find-links",
             fixtures,
             "--toolframe-output-directory",
@@ -281,6 +337,13 @@ def main():
 
         for name, artifact in (("wheel-consumer", wheel), ("sdist-consumer", sdist)):
             check_consumer(name, artifact)
+        hashes = {
+            p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (wheel, sdist)
+        }
+        (selections / "SHA256SUMS").write_text(
+            "".join(f"{digest}  {filename}\n" for filename, digest in hashes.items())
+        )
+        shutil.copytree(selections, saved, dirs_exist_ok=True)
         output.mkdir(parents=True, exist_ok=True)
         for artifact in (wheel, sdist):
             shutil.copy2(artifact, output / artifact.name)
@@ -290,10 +353,7 @@ def main():
                     "package": project["name"],
                     "version": project["version"],
                     "passed": True,
-                    "sha256": {
-                        p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                        for p in (wheel, sdist)
-                    },
+                    "sha256": hashes,
                 },
                 indent=2,
             )
