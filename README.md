@@ -13,6 +13,8 @@
 Check plugin contracts and test installed Toolframe applications through public CLI and HTTP APIs.
 Use it as a development dependency in your plugin test suite.
 
+[Toolframe Docs](https://toolframe.github.io/toolframe-docs/) · [Define service contracts](https://toolframe.github.io/toolframe-docs/sdk/contracts/)
+
 ## Quick start
 
 Use Python 3.14+ in your plugin's test environment:
