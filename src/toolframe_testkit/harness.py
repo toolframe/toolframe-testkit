@@ -22,7 +22,7 @@ import httpx
 import psutil
 import tomlkit
 
-from ._redaction import redact
+from ._redaction import diagnostic_records, redact
 
 
 class HarnessError(RuntimeError):
@@ -368,11 +368,10 @@ class ApplicationHarness:
         return self
 
     def _capture(self, stream, output: Path):
-        with output.open("w", encoding="utf-8") as handle:
-            for line in iter(stream.readline, b""):
-                handle.write(self._redact(line.decode("utf-8", errors="replace")))
+        with stream, output.open("w", encoding="utf-8") as handle:
+            for record in diagnostic_records(stream):
+                handle.write(self._redact(record))
                 handle.flush()
-        stream.close()
 
     def start(self) -> ApplicationHarness:
         self._ensure_open()

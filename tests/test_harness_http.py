@@ -1,6 +1,7 @@
 """Retry/deadline tests at a fake HTTP boundary; no Core authority assertions."""
 
 import sys
+import time
 
 import pytest
 
@@ -18,6 +19,12 @@ if command == "init":
     print('{}')
 else:
     port = tomllib.loads((home / "toolframe.toml").read_text())["application"]["port"]
+    if "--partial-log" in sys.argv:
+        for stream in (sys.stdout, sys.stderr):
+            print("worker ready", file=stream)
+            print('Authorization: Digest realm="[", response="sensitive"', file=stream)
+            print('{\n "headers": [\n ["Authorization", "Basic sensitive"]',
+                  file=stream, flush=True)
     class Handler(http.server.BaseHTTPRequestHandler):
         status_calls = 0
         operation_calls = 0
@@ -71,6 +78,28 @@ def fake_http_application(tmp_path):
         poll_interval=0.01,
     ) as app:
         yield app
+
+
+def test_live_logs_flush_complete_lines_and_discard_partial_json_on_stop(tmp_path):
+    app = ApplicationHarness(
+        [sys.executable, "-c", HTTP_COMMAND, "--partial-log"],
+        output_directory=tmp_path / "build",
+        startup_timeout=15,
+        shutdown_timeout=2,
+    )
+    expected = "worker ready\nAuthorization: [REDACTED]\n"
+    with app:
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            logs = list(app.output_directory.glob("*-serve-*.log"))
+            if len(logs) == 2 and all(p.read_text() == expected for p in logs):
+                break
+            time.sleep(0.01)
+        assert len(logs) == 2
+        assert all(p.read_text() == expected for p in logs)
+        started = time.monotonic()
+    assert time.monotonic() - started < 5
+    assert all(p.read_text() == expected + "[REDACTED]\n" for p in logs)
 
 
 def test_plugin_poll_recovers_from_temporary_status_and_transport_failures(

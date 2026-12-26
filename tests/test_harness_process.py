@@ -49,6 +49,13 @@ elif command == "wait":
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     print("begin child=" + str(child.pid), flush=True)
     time.sleep(30)
+elif command == "serve" and "--stream" in sys.argv:
+    text = sys.argv[sys.argv.index("--stream") + 1]
+    text = text.replace("<large>", "x" * 100_000)
+    for stream in (sys.stdout, sys.stderr):
+        stream.write(text)
+        stream.flush()
+    sys.exit(7)
 elif command == "serve":
     print("startup: " + diagnostic, file=sys.stderr, flush=True)
     print('Authorization: Digest realm="[]", response="sensitive"', flush=True)
@@ -281,6 +288,58 @@ def test_failed_start_cleans_owned_home_and_reports_log_location(tmp_path):
     assert (
         json.loads(text.removeprefix("startup: "))["error"]["code"] == "handler_failed"
     )
+
+
+def serve_logs(tmp_path, text):
+    app = ApplicationHarness(
+        [sys.executable, "-c", FAKE_COMMAND, "--stream", text],
+        output_directory=tmp_path / "build",
+        startup_timeout=2,
+    )
+    with pytest.raises(HarnessError), app:
+        pytest.fail("The diagnostic peer should exit during startup")
+    assert not app.home.exists()
+    logs = list(app.output_directory.glob("*-serve-*.log"))
+    assert len(logs) == 2
+    return [log.read_text() for log in logs]
+
+
+def test_server_masks_pretty_json_and_preserves_neighboring_logs(tmp_path):
+    data = {
+        "code": 401,
+        "message": 'quoted "brackets" } ] and a backslash \\',
+        "headers": [["Authorization", "Basic sensitive"], ["Accept", "text/plain"]],
+    }
+    text = "before\n[warn] request: " + json.dumps(data, indent=2) + "\nafter\n"
+    for log in serve_logs(tmp_path, text):
+        assert log.startswith("before\n[warn] request: ") and log.endswith("\nafter\n")
+        payload = log.removeprefix("before\n[warn] request: ").removesuffix("\nafter\n")
+        assert json.loads(payload) == {
+            "code": 401,
+            "message": data["message"],
+            "headers": [["Authorization", "[REDACTED]"], ["Accept", "text/plain"]],
+        }
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        '{\n  "headers": [["Authorization", "Basic sensitive"]],\n}',
+        '{\n  "padding": "<large>",\n  "headers": [["Authorization", "sensitive"]]\n}',
+        "[" * 100 + '\n{"secret": "sensitive"}\n' + "]" * 100,
+        "oversized <large> sensitive",
+    ],
+    ids=["malformed", "large-json", "deep-json", "large-line"],
+)
+def test_server_discards_unsafe_records_and_resumes(tmp_path, record):
+    for log in serve_logs(tmp_path, f"before\n{record}\nafter\n"):
+        assert log == "before\n[REDACTED]\nafter\n"
+
+
+def test_server_masks_truncated_json_at_eof(tmp_path):
+    text = 'before\n{\n  "headers": [\n    ["Authorization", "Basic sensitive"]'
+    for log in serve_logs(tmp_path, text):
+        assert log == "before\n[REDACTED]\n"
 
 
 def test_missing_core_command_fails_before_starting_application(tmp_path):

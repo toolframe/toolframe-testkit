@@ -203,6 +203,12 @@ JSON, preserving other fields for diagnosis. It replaces excessively deep
 values with `[REDACTED]`. In a `headers` object or array of name-value pairs,
 credential names are matched case-insensitively. A raw `Authorization`
 header is masked through the end of the line regardless of its scheme.
+
+Server logs flush ordinary lines immediately. The harness buffers a multiline
+JSON object or array in memory until it can redact the complete record.
+It writes `[REDACTED]` for records over 64 KiB or 64 levels deep, and for
+incomplete or malformed multiline JSON. Each output stream is handled separately.
+
 Keep secrets out of plugin output. Custom formats and arbitrary plugin logs
 can still expose sensitive values.
 

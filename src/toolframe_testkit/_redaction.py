@@ -5,6 +5,7 @@ import re
 
 _MASK = "[REDACTED]"
 _MAX_DEPTH = 64
+_MAX_RECORD_BYTES = 64 * 1024
 _FIELD = r"(?:password|passphrase|secret|token|credential|api[_-]?key|\bauthorization)"
 _SENSITIVE = re.compile(_FIELD + "$", re.IGNORECASE)
 _LABEL = _FIELD + r"""["']?\s*[:=]\s*"""
@@ -17,12 +18,65 @@ _ASSIGNMENT = re.compile(
 )
 # Consume raw Authorization lines before looking for JSON inside their values.
 # An embedded object or array can have several layers of string escaping.
+_AUTH_LABEL = r"(?<![?&])\bauthorization[ \t]*[:=][ \t]*"
+_STREAM_AUTH = re.compile(_AUTH_LABEL.encode(), re.IGNORECASE)
 _FRAGMENT = re.compile(
-    r"((?<![?&])\bauthorization[ \t]*[:=][ \t]*)[^\r\n]+"
-    r'|[\[{]|"(?=\s*(?:[\[{]|\\"))',
+    rf"({_AUTH_LABEL})[^\r\n]+" r'|[\[{]|"(?=\s*(?:[\[{]|\\"))',
     re.IGNORECASE,
 )
 _DECODER = json.JSONDecoder()
+_JSON_START = re.compile(rb'[\[{](?=\s*(?:$|["\[{\d-]|true|false|null))')
+
+
+def diagnostic_records(stream):
+    """Yield complete lines or JSON records for redaction, never partial values."""
+    pending = bytearray()
+    depth = start = 0
+    quoted = escaped = discard = False
+    while line := stream.readline(_MAX_RECORD_BYTES + 1):
+        previous = len(pending)
+        if previous + len(line) > _MAX_RECORD_BYTES:
+            discard = True
+        if not discard:
+            pending.extend(line)
+        # Keep tracking delimiters even after dropping an oversized record.
+        # Its remaining lines may still contain values from earlier keys.
+        for offset, char in enumerate(line):
+            if quoted:
+                if escaped:
+                    escaped = False
+                elif char == ord("\\"):
+                    escaped = True
+                elif char == ord('"'):
+                    quoted = False
+            elif depth and char == ord('"'):
+                quoted = True
+            elif not depth and char in b"aA" and _STREAM_AUTH.match(line, offset):
+                break
+            elif char in b"[{" and (depth or _JSON_START.match(line, offset)):
+                if not depth:
+                    start = previous + offset
+                depth += 1
+                if depth > _MAX_DEPTH:
+                    discard = True
+            elif depth and char in b"]}":
+                depth -= 1
+                if not depth and not discard and start < previous:
+                    # A malformed record cannot safely fall back to line-by-line
+                    # redaction: header names and values may be on separate lines.
+                    try:
+                        json.loads(pending[start : previous + offset + 1])
+                    except ValueError, RecursionError:
+                        discard = True
+        if discard:
+            pending.clear()
+        if depth or (len(line) > _MAX_RECORD_BYTES and not line.endswith(b"\n")):
+            continue
+        yield _MASK + "\n" if discard else pending.decode("utf-8", errors="replace")
+        pending.clear()
+        discard = False
+    if pending or discard:
+        yield _MASK + "\n"
 
 
 def _plain(text: str) -> str:
