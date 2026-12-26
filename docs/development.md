@@ -9,7 +9,10 @@ use PyPI or an explicitly built local wheelhouse.
 ## Local environment
 
 Install the current checkout with its development tools and published
-dependencies. Build the service plugin fixture for the clean-install check.
+dependencies. For x86_64 CPython 3.14 on macOS, add the
+[Intel companion requirement](harness.md#intel-macos) to the same
+`uv pip install` command. Build the service plugin fixture for the
+clean-install check.
 
 ```sh
 mkdir -p build/wheelhouse

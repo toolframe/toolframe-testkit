@@ -206,8 +206,9 @@ can still expose sensitive values.
 
 ## MCP clients
 
-Install the Testkit wheel with its `mcp` extra. Use the public endpoint of a
-running harness application from an async test. The client uses the supplied
+Install the Testkit wheel with its `mcp` extra. On [Intel macOS](#intel-macos),
+include the companion wheel in the same install. Use the public endpoint of
+a running harness application from an async test. The client uses the supplied
 MCP bearer key only. Omit the argument for a public endpoint.
 
 ~~~python
@@ -227,3 +228,23 @@ list integration test takes the provider and example wheel paths from
 Run it with the same Core command and wheel directory as the other installed
 tests. It checks tool discovery, the HTML resource, prompt substitution and
 the separation of model and component data.
+
+### Intel macOS
+
+For x86_64 CPython 3.14 on macOS 12 or later, use the
+[Core 0.9.1 companion wheel](https://github.com/toolframe/toolframe-core/releases/tag/v0.9.1)
+when installing the MCP client. With `--find-links` alone, uv can select a
+newer `cryptography` source distribution. This command selects the wheel
+directly and verifies its SHA-256 in an existing Intel virtual environment.
+
+```sh
+base=https://github.com/toolframe/toolframe-core/releases/download/v0.9.1
+wheel=cryptography-50.0.2-cp314-abi3-macosx_12_0_x86_64.whl
+sha256=0cf1fa412b1ad05e98790bc8cb1dc1ff7a7a94a40fe71b8cc6c0810b8ffb97e2
+uv pip install --python .venv/bin/python --only-binary :all: \
+  'toolframe-testkit[mcp]==0.3.0' "cryptography @ $base/$wheel#sha256=$sha256"
+uv pip check --python .venv/bin/python
+```
+
+Use `[mcp,pytest]` for both extras. The default `toolframe test` adapter
+uses only `[pytest]` and needs no companion wheel.
