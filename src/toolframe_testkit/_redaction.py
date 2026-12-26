@@ -14,8 +14,11 @@ _ASSIGNMENT = re.compile(
     ("(?:\\.|[^"\\])*"|'[^']*'|[^\s&,"'<>}}\]]+)
     """
 )
-# A raw HTTP header can include an arbitrary scheme and several parameters.
-_AUTH_HEADER = re.compile(r"(?i)((?<![?&])\bauthorization[ \t]*[:=][ \t]*)[^\r\n]+")
+# Consume raw Authorization lines before looking for JSON inside their values.
+_FRAGMENT = re.compile(
+    r'((?<![?&])\bauthorization[ \t]*[:=][ \t]*)[^\r\n]+|[\[{]|"(?=\s*[\[{])',
+    re.IGNORECASE,
+)
 _DECODER = json.JSONDecoder()
 
 
@@ -33,11 +36,10 @@ def _plain(text: str, token: str | None) -> str:
                 return json.dumps(clean)[1:-1] + text[len(line) :]
     text = re.sub(r"(?i)(Bearer\s+)[^\s\"'<>]+", r"\1[REDACTED]", text)
     text = re.sub(r"(://)[^\s/@]+@", r"\1[REDACTED]@", text)
-    text = _ASSIGNMENT.sub(
+    return _ASSIGNMENT.sub(
         lambda m: m[1] + ('"[REDACTED]"' if '"' in m[1] or m[2][0] == '"' else _MASK),
         text,
     )
-    return _AUTH_HEADER.sub(r"\1[REDACTED]", text)
 
 
 def _structured(value, token):
@@ -60,13 +62,17 @@ def redact(text: str, token: str | None) -> str:
     # Decode one JSON fragment at a time. A diagnostic can contain a prefix,
     # a serialized exception in a string field, and more text after the object.
     parts = []
-    start = 0
-    for match in re.finditer(r'[\[{]|"(?=\s*[\[{])', text):
-        if match.start() < start:
+    start = cursor = 0
+    while match := _FRAGMENT.search(text, cursor):
+        if match[1]:
+            parts.append(_plain(text[start : match.start()], token))
+            parts.append(match[1] + _MASK)
+            start = cursor = match.end()
             continue
         try:
             value, end = _DECODER.raw_decode(text, match.start())
         except json.JSONDecodeError:
+            cursor = match.end()
             continue
         prefix = text[start : match.start()]
         parts.append(_plain(prefix, token))
@@ -78,6 +84,6 @@ def redact(text: str, token: str | None) -> str:
             if clean != value:
                 fragment = json.dumps(clean, indent=2 if "\n" in fragment else None)
         parts.append(fragment)
-        start = end
+        start = cursor = end
     parts.append(_plain(text[start:], token))
     return "".join(parts)

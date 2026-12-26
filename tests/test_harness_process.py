@@ -66,6 +66,40 @@ def harness(tmp_path, **kwargs):
     )
 
 
+def cli_diagnostic(tmp_path, text):
+    program = """
+import sys
+sys.stdout.write(sys.argv[-1])
+sys.stderr.write(sys.argv[-1])
+"""
+    app = ApplicationHarness(
+        [sys.executable, "-c", program], output_directory=tmp_path / "build"
+    )
+    try:
+        result = app.cli("diagnostic", text)
+    finally:
+        app.close()
+    assert result.stderr == result.stdout
+    assert result.output_file.read_bytes().decode() == (
+        result.stdout + "\n[stderr]\n" + result.stderr
+    )
+    return result.stdout
+
+
+@pytest.mark.parametrize("fragment", ["[]", "{}", "[1, 2]"])
+def test_cli_masks_entire_authorization_line_across_json_fragments(tmp_path, fragment):
+    header = f'AuThorization: Digest realm="{fragment}", response="sensitive"'
+    message = json.dumps({"message": header, "status": 401})
+    text = cli_diagnostic(tmp_path, f"{header}\r\nAccept: text/plain\n{message}")
+    first, rest = text.split("\r\n")
+    assert first == "AuThorization: [REDACTED]"
+    assert rest.startswith("Accept: text/plain\n")
+    assert json.loads(rest.split("\n", 1)[1]) == {
+        "message": "AuThorization: [REDACTED]",
+        "status": 401,
+    }
+
+
 def test_cli_output_redacts_owned_token_and_teardown_keeps_logs(tmp_path):
     app = harness(tmp_path)
     home = app.home
