@@ -198,9 +198,11 @@ Teardown tracks observed descendants by PID and process creation time, then
 terminates only that owned tree. It does not kill processes by global PID/name.
 The harness masks its management token, bearer credentials, URL user info
 and common credential fields such as `password`, `api_key` and `token` in
-`CLIResult` and retained logs. It also checks nested JSON and serialized
-error messages, preserving other fields for diagnosis. It masks the entire
-`Authorization` header value regardless of casing or authentication scheme.
+`CLIResult` and retained logs. It checks nested and repeatedly serialized
+JSON, preserving other fields for diagnosis. It replaces excessively deep
+values with `[REDACTED]`. In a `headers` object or array of name-value pairs,
+credential names are matched case-insensitively. A raw `Authorization`
+header is masked through the end of the line regardless of its scheme.
 Keep secrets out of plugin output. Custom formats and arbitrary plugin logs
 can still expose sensitive values.
 

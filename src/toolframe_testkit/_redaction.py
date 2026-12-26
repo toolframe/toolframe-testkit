@@ -45,24 +45,32 @@ def _plain(text: str, token: str | None, depth: int) -> str:
     )
 
 
-def _structured(value, token, depth):
-    if depth >= _MAX_DEPTH:
+def _structured(value, token, depth, *, field=""):
+    if depth >= _MAX_DEPTH or _SENSITIVE.search(field):
         return _MASK
     if isinstance(value, dict):
         return {
-            key: _MASK
-            if _SENSITIVE.search(key)
-            else _structured(item, token, depth + 1)
+            key: _structured(item, token, depth + 1, field=key)
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [_structured(item, token, depth + 1) for item in value]
+        headers = field.casefold() == "headers"
+        clean = []
+        for item in value:
+            match item:
+                case [str(name), data] if headers:
+                    clean.append(
+                        [name, _structured(data, token, depth + 1, field=name)]
+                    )
+                case _:
+                    clean.append(_structured(item, token, depth + 1))
+        return clean
     if isinstance(value, str):
-        return redact(value, token, depth=depth)
+        return redact(value, token, depth=depth, field=field)
     return value
 
 
-def redact(text: str, token: str | None, *, depth: int = 0) -> str:
+def redact(text: str, token: str | None, *, depth: int = 0, field: str = "") -> str:
     if depth >= _MAX_DEPTH:
         return _MASK
     if token:
@@ -77,7 +85,7 @@ def redact(text: str, token: str | None, *, depth: int = 0) -> str:
         except json.JSONDecodeError:
             pass
         else:
-            clean = redact(value, token, depth=depth + 1)
+            clean = redact(value, token, depth=depth + 1, field=field)
             if clean != value:
                 return text.replace(stripped, json.dumps(clean), 1)
             return text
@@ -106,7 +114,7 @@ def redact(text: str, token: str | None, *, depth: int = 0) -> str:
         if _BEFORE_JSON.search(prefix):
             fragment = _MASK
         else:
-            clean = _structured(value, token, depth + 1)
+            clean = _structured(value, token, depth + 1, field=field)
             if clean != value:
                 fragment = json.dumps(clean, indent=2 if "\n" in fragment else None)
         parts.append(fragment)

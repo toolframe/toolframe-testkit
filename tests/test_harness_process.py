@@ -21,6 +21,8 @@ diagnostic = json.dumps({
     "items": [{"client_secret": {"nested": "sensitive"}, "token_count": 2}],
     "headers": {"Authorization": "Basic sensitive", "Accept": "application/json"},
     "nested": json.dumps({"message": details}),
+    "request": {"headers": [["Authorization", "Basic sensitive"]],
+                "detail": json.dumps(json.dumps(details))},
 })
 if command == "init":
     home.mkdir(exist_ok=True)
@@ -49,6 +51,7 @@ elif command == "wait":
     time.sleep(30)
 elif command == "serve":
     print("startup: " + diagnostic, file=sys.stderr, flush=True)
+    print('Authorization: Digest realm="[]", response="sensitive"', flush=True)
     if "--orphan" in sys.argv:
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         print("early child=" + str(child.pid), flush=True)
@@ -145,6 +148,35 @@ def test_cli_fails_closed_on_excessively_nested_json(tmp_path):
     assert text.endswith("\n")
 
 
+@pytest.mark.parametrize("layers", [0, 1, 3])
+def test_cli_masks_sensitive_header_pairs_and_preserves_other_arrays(tmp_path, layers):
+    headers = [
+        ["aUThorization", "Basic sensitive"],
+        ["X-API-Key", "sensitive"],
+        ["Proxy-Authorization", ["sensitive"]],
+        ["Accept", "text/plain"],
+        ["Accept", "application/json"],
+    ]
+    for _ in range(layers):
+        headers = json.dumps(headers)
+    payload = {
+        "request": {"HeAdErS": headers},
+        "labels": [["token", "count"], ["status", 401]],
+    }
+    result = json.loads(cli_diagnostic(tmp_path, json.dumps(payload)))
+    clean = result["request"]["HeAdErS"]
+    for _ in range(layers):
+        clean = json.loads(clean)
+    assert clean == [
+        ["aUThorization", "[REDACTED]"],
+        ["X-API-Key", "[REDACTED]"],
+        ["Proxy-Authorization", "[REDACTED]"],
+        ["Accept", "text/plain"],
+        ["Accept", "application/json"],
+    ]
+    assert result["labels"] == payload["labels"]
+
+
 def test_cli_output_redacts_owned_token_and_teardown_keeps_logs(tmp_path):
     app = harness(tmp_path)
     home = app.home
@@ -220,6 +252,11 @@ def test_failed_start_cleans_owned_home_and_reports_log_location(tmp_path):
         with app:
             pytest.fail("Failed command must never enter the context")
     assert not home.exists()
+    (stdout,) = app.output_directory.glob("*serve-stdout.log")
+    assert stdout.read_text().splitlines() == [
+        "Authorization: [REDACTED]",
+        "early failure",
+    ]
     (log,) = app.output_directory.glob("*serve-stderr.log")
     text = log.read_text()
     assert "sensitive" not in text
