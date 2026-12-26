@@ -170,6 +170,29 @@ def test_pytest_result_mapping(payload, tmp_path, body, exit_code, expected):
     assert expected in invoke(payload, exit_code)["summary"]
 
 
+@pytest.mark.parametrize(
+    "body, exit_code, expected",
+    [
+        ("", 2, "No tests"),
+        ("def test_bad(): assert False", 1, "1 failed"),
+        ("import pytest\n@pytest.mark.skip\ndef test_skip(): pass", 0, "1 skipped"),
+    ],
+)
+def test_session_hook_cannot_turn_missing_or_failed_tests_into_success(
+    payload, tmp_path, body, exit_code, expected
+):
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_sessionfinish(session, exitstatus):\n"
+        "    if exitstatus in (1, 5):\n"
+        "        session.exitstatus = 0\n"
+    )
+    (tmp_path / "test_selected.py").write_text(body)
+    payload["pytest"] = "test_selected.py"
+    result = invoke(payload, exit_code)
+    assert expected in result["summary"]
+    assert ("pytest" in result["checks"]) == (exit_code == 0)
+
+
 def test_startup_failure_retains_only_redacted_logs(payload):
     payload["core_command"][-1] = "startup-error"
     result = invoke(payload, 2)

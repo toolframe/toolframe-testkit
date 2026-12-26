@@ -26,7 +26,10 @@ including when the plugin source is a wheel. All selected tests share the
 application that passed the checks. The adapter supplies the fixture, adds
 the project and its `src` directory (or the selected wheel) to the test import
 path, and disables automatic pytest plugin loading and project pytest options.
-Use direct pytest for suites needing extra test dependencies or custom options.
+A selection with no test results exits with code 2. A failed assertion exits
+with code 1. These outcomes still apply if a project hook resets pytest's
+exit code. Skipped tests count as results. Use direct pytest for suites
+needing extra test dependencies or custom options.
 
 Each run owns a fresh home, credentials, processes and loopback port. Testkit
 retains a summary and redacted Core logs in the reported directory. It omits

@@ -52,7 +52,10 @@ class _Session:
             return "error", "pytest setup or teardown failed. Check test fixtures."
         if code == 2:
             return "interrupted", "pytest interrupted."
-        if code == 5:
+        # A project's sessionfinish hook can reset pytest's exit code.
+        if code == 5 or (
+            code in (0, 1) and not (self.passed or self.failed or self.skipped)
+        ):
             return "error", "No tests collected. Check the pytest selector."
         if code not in (0, 1):
             return "error", "pytest could not run. Check the selector and dependencies."
@@ -60,7 +63,7 @@ class _Session:
             f"pytest completed with {self.passed} passed, "
             f"{self.failed} failed and {self.skipped} skipped."
         )
-        return ("failed" if code else "passed"), summary
+        return ("failed" if code or self.failed else "passed"), summary
 
 
 def _pytest(request: dict, app: ApplicationHarness) -> tuple[str, str]:
