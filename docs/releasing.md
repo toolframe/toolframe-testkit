@@ -7,38 +7,69 @@ artifacts produced by that successful run.
 
 ## Validate
 
-Run from the repository with Python 3.14.7 and uv 0.12.8:
+Run from the repository with Python 3.14.7, uv 0.12.8, Node.js 24.22.1
+and pnpm 11.18.0. The full check downloads public sources and dependencies.
 
 ```sh
 python3.14 scripts/validate_release.py --output build/release-dist
 ```
 
-The output directory and its `-pypi` sibling must be new or empty. The latter
-holds a manifest of selected PyPI package versions and wheel SHA-256 hashes.
-Ubuntu resolves compatible stable releases and verifies the candidate wheel
-and sdist in fresh consumer environments. macOS and the latest SDK check
-consume the same candidate and verified PyPI wheels. The minimum SDK check
-uses the declared lower bound. Before upload, the publish job checks the wheel and sdist against the
-producer’s `SHA256SUMS` and rejects extra files.
+Use a new or empty directory for both `build/release-dist` and its
+`-pypi` sibling. Only the Testkit wheel and source distribution go into
+the release directory. Ubuntu checks their package metadata and installs
+each in a clean consumer environment.
 
-Ubuntu runs the full package validation and supplies the release artifacts. It
-starts Core in a separate environment with its compatible SDK, the published SQLite provider and the
-repository’s records fixture. Its workers install the selected SDK from an
-offline wheelhouse. The scenario exercises HTTP authorization, schema
-validation, plugin reload and data retention. A skipped test fails validation.
-macOS installs the same wheel and checks the process harness, loopback HTTP
-polling and pytest fixture lifecycle.
+The same validation runs on pull requests, pushes to main and manual
+publication from a matching tag. Two installed checks use separate Core
+environments and fresh application homes.
+
+- **Published Core** runs the records and adapter scenarios against compatible
+  stable PyPI releases. These check HTTP authorization, schema validation,
+  reload, data retention and an explicit pytest selector.
+- **Candidate Core** runs the entire suite with the installed
+  `toolframe-testkit[mcp,pytest]` wheel and the published SDK 0.4.4. The
+  release script builds Core 0.10.0 and MCP 0.1.0 from their public GitHub
+  archives. It builds Reading List from `examples/reading-list` at the same
+  commit as MCP, using the frozen pnpm lockfile. Reading List is not
+  published on PyPI. The [MCP scenario](harness.md#mcp-clients) compares the
+  HTML returned over Streamable HTTP with the file in the example wheel.
+  It also exercises prompts and a tool call.
+
+Both checks supply the SDK and plugin dependencies to offline workers.
+Validation requires both records scenarios and the candidate MCP case in
+the JUnit reports. A missing required case, a skip or a failure blocks the
+release.
+
+To update the inputs, put the full public commit SHAs in the `core` and
+`mcp` keys of `scripts/release-candidates.toml`. Check the expected wheel
+versions in [the build script](../scripts/release_candidates.py) and
+publish any required SDK first. Run the validation command above before
+creating a release tag.
+
+The `pypi-selection` CI artifact contains the same evidence as the local
+`-pypi` directory. Review `candidate/sources.json` for source commits,
+archive hashes, the pnpm lockfile hash and the bundled HTML hash.
+`application/` and `candidate/` each contain `selection.json`,
+`pylock.toml`, `worker-wheels.json` and `pytest.xml`. The publish job compares
+the upload wheel with the candidate selection and verifies both distributions
+against `SHA256SUMS`. Candidate dependencies stay outside the upload directory.
+
+macOS installs the same Testkit wheel with the `pytest` extra and checks
+process management, loopback HTTP polling and pytest fixture lifecycle.
+The SDK compatibility jobs check the declared minimum and the latest
+supported SDK. The latest job and macOS reuse the verified PyPI selection.
 PRs and pushes to main run Ruff in `quality.yml`. Manual validation and
-releases run Ruff in the package validation script. To run the macOS check locally,
-pass the directory containing the wheel.
+releases run Ruff in the validation script.
+
+To repeat the macOS check, keep both output directories together and run
 
 ```sh
 python3.14 scripts/validate_release.py --check-wheel build/release-dist
 ```
 
-Publish any newly required SDK version before the plugin. Compatible Core or SDK
-updates alone do not require a plugin release. The pytest extra is installed with `toolframe-testkit[pytest]`. The coordinated order and native CLI channels are documented in
-[Toolframe's release guide](https://github.com/toolframe/toolframe-core/blob/main/docs/releasing.md).
+Compatible Core or SDK updates alone do not require a Testkit release.
+See [Toolframe's release guide](https://github.com/toolframe/toolframe-core/blob/main/docs/releasing.md)
+for coordinated release order and native CLI channels.
 
 ## Trusted Publishers
 
@@ -70,7 +101,7 @@ After PyPI publication, verify a clean installation:
 
 ```sh
 uv venv --python 3.14.7 build/consumer
-uv pip install --python build/consumer/bin/python 'toolframe-testkit==0.2.1'
+uv pip install --python build/consumer/bin/python 'toolframe-testkit==0.3.0'
 uv pip check --python build/consumer/bin/python
 ```
 

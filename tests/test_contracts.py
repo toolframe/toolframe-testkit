@@ -182,3 +182,74 @@ def test_external_resource_target_must_match_declared_requirement_version():
     report = check_definition(data, external_services={"shared.notes": external})
     assert report.issues[0].code == "resource_dependency_version_mismatch"
     assert report.issues[0].path == ("requires", "remote", "version")
+
+
+def test_mcp_resources_and_prompt_examples():
+    pytest.importorskip("toolframe_sdk.mcp")
+    raw = definition()
+    raw["resources"] = [
+        {
+            "kind": "mcp.resource",
+            "id": "summary",
+            "data": {
+                "uri": "notes://items/summary",
+                "name": "summary",
+                "description": "List",
+                "mime_type": "text/plain",
+                "service": "notes.records",
+                "method": "list",
+            },
+        },
+        {
+            "kind": "mcp.prompt",
+            "id": "summary",
+            "data": {
+                "name": "review",
+                "description": "Review notes",
+                "arguments": [
+                    {"name": "topic", "description": "Topic", "required": True}
+                ],
+                "messages": [{"role": "user", "text": "Review {topic}"}],
+            },
+        },
+    ]
+    assert check_definition(raw).issues[0].code == "resource_target_writable"
+    raw["services"]["notes.records"]["methods"]["list"]["read_only"] = True
+    good = [
+        ResourceExample("summary", {}, "text", "mcp.resource"),
+        ResourceExample("summary", {"topic": "one"}, kind="mcp.prompt"),
+    ]
+    assert check_definition(raw, resource_examples=good).ok
+    bad = [
+        ResourceExample("summary", {"more": True}, kind="mcp.resource"),
+        ResourceExample("summary", {}, kind="mcp.prompt"),
+    ]
+    assert [i.code for i in check_definition(raw, resource_examples=bad).issues] == [
+        "mcp_example_invalid",
+        "mcp_example_invalid",
+    ]
+    raw["resources"][0]["data"].update(path="../escape")
+    assert check_definition(raw).issues[0].code == "definition_invalid"
+
+
+def test_mcp_result_validates_public_content_without_printing_metadata():
+    pytest.importorskip("toolframe_sdk.mcp")
+    raw = definition()
+    data = raw["resources"][0]["data"]
+    data.update(
+        method="list", result_format="mcp", output_schema={"required": ["count"]}
+    )
+    result = {
+        "text": "One",
+        "structuredContent": {"count": 1},
+        "_meta": {"id": "MARKER"},
+    }
+    assert check_definition(
+        raw, resource_examples=[ResourceExample("list", {}, result)]
+    ).ok
+    result["structuredContent"] = []
+    report = check_definition(
+        raw, resource_examples=[ResourceExample("list", {}, result)]
+    )
+    assert not report.ok
+    assert "MARKER" not in str(ContractCheckError(report))

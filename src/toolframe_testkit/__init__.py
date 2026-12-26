@@ -1,5 +1,6 @@
 """Developer checks at Toolframe's public SDK, CLI and HTTP boundaries."""
 
+from .application import installed_application
 from .contracts import (
     ContractCheckError,
     ContractIssue,
@@ -10,7 +11,7 @@ from .contracts import (
 )
 from .harness import ApplicationHarness, CLIResult, HarnessError, HarnessTimeout
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 __all__ = [
     "ApplicationHarness",
     "CLIResult",
@@ -22,4 +23,5 @@ __all__ = [
     "ResourceExample",
     "ServiceExample",
     "check_definition",
+    "installed_application",
 ]

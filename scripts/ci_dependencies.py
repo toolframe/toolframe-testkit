@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "scripts/pypi_selection.py"
 
 
-def resolve(directory, wheel, mode):
+def resolve(directory, wheel, mode, *, candidates=(), extra_requirements=()):
     config = tomllib.loads((ROOT / "pyproject.toml").read_text())
     groups = config.get("dependency-groups", {})
     settings = config.get("tool", {}).get("toolframe-compatibility", {})
@@ -20,7 +20,9 @@ def resolve(directory, wheel, mode):
     separate = mode == "application" and settings.get("separate-application")
     requirements = [] if separate else list(groups.get("dev", ()))
     if not separate:
-        args.extend(("--candidate-wheel", wheel))
+        for path in (wheel, *candidates):
+            args.extend(("--candidate-wheel", path))
+        requirements.append("toolframe-testkit[mcp,pytest]")
     if mode == "application":
         requirements.extend(groups.get("compatibility", ()))
         requirements.extend(settings.get("application-dependencies", ()))
@@ -35,12 +37,12 @@ def resolve(directory, wheel, mode):
         ]
         (floor,) = re.findall(r">=\s*([\w.]+)", sdk)
         requirements.append(f"toolframe-sdk=={floor}")
-    for requirement in requirements:
+    for requirement in (*requirements, *extra_requirements):
         args.extend(("--requirement", requirement))
     subprocess.run(args, check=True)
 
 
-def constraints(directory, wheel, destination, *, application=False):
+def constraints(directory, wheel, destination, *, application=False, candidates=()):
     command = [
         sys.executable,
         HELPER,
@@ -53,7 +55,8 @@ def constraints(directory, wheel, destination, *, application=False):
     config = tomllib.loads((ROOT / "pyproject.toml").read_text())
     settings = config.get("tool", {}).get("toolframe-compatibility", {})
     if not application or not settings.get("separate-application"):
-        command.extend(("--candidate-wheel", wheel))
+        for path in (wheel, *candidates):
+            command.extend(("--candidate-wheel", path))
     subprocess.run(command, check=True)
     return destination
 

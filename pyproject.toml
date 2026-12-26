@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "toolframe-testkit"
-version = "0.2.1"
+version = "0.3.0"
 description = "Public contract checks and installed-application tests for Toolframe developers"
 readme = "README.md"
 license = "Apache-2.0"
@@ -16,6 +16,9 @@ dependencies = [
   "jsonschema>=4.23,<5", "pydantic>=2.12.5,<3",
 ]
 
+[project.scripts]
+toolframe-test-adapter = "toolframe_testkit.adapter:main"
+
 [project.urls]
 Homepage = "https://github.com/toolframe/toolframe-testkit"
 Repository = "https://github.com/toolframe/toolframe-testkit"
@@ -23,6 +26,7 @@ Documentation = "https://github.com/toolframe/toolframe-testkit#readme"
 Issues = "https://github.com/toolframe/toolframe-testkit/issues"
 
 [project.optional-dependencies]
+mcp = ["mcp==2.2.0", "httpx2>=2,<3"]
 pytest = ["pytest>=8,<10"]
 
 [dependency-groups]

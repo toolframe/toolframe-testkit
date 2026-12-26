@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -21,6 +21,8 @@ from urllib.parse import quote, urlsplit
 import httpx
 import psutil
 import tomlkit
+
+from ._redaction import diagnostic_records, redact
 
 
 class HarnessError(RuntimeError):
@@ -43,7 +45,7 @@ class CLIResult:
 
 
 def _positive(value: float, name: str) -> float:
-    if not math.isfinite(value) or value <= 0:
+    if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be finite and positive")
     return value
 
@@ -62,10 +64,41 @@ def _find_link(value: str | Path) -> str:
     return str(Path(value).expanduser().resolve())
 
 
+def _private_environment(root: Path) -> dict[str, str]:
+    # Retain platform essentials and Core's explicit offline policy. Never
+    # inherit user configuration, package indexes, credentials or DB settings.
+    environment = {
+        name: os.environ[name]
+        for name in ("PATH", "SYSTEMROOT", "WINDIR", "LANG", "LC_ALL")
+        if name in os.environ
+    }
+    if os.environ.get("TOOLFRAME_OFFLINE") == "1":
+        environment.update(TOOLFRAME_OFFLINE="1", UV_OFFLINE="1")
+    private_home = root / "user"
+    private_home.mkdir(mode=0o700)
+    temporary = root / "tmp"
+    temporary.mkdir(mode=0o700)
+    environment.update(
+        HOME=str(private_home),
+        USERPROFILE=str(private_home),
+        XDG_CONFIG_HOME=str(private_home / ".config"),
+        XDG_CACHE_HOME=str(private_home / ".cache"),
+        TMPDIR=str(temporary),
+        TMP=str(temporary),
+        TEMP=str(temporary),
+        UV_CACHE_DIR=str(root / "uv-cache"),
+        UV_NO_CONFIG="1",
+        TOOLFRAME_RUNTIME_ROOT=str(root / "launcher-runtime"),
+        PYTHONUNBUFFERED="1",
+    )
+    return environment
+
+
 class _ProcessWatch:
     """Retain identities of owned descendants even if their parent later exits."""
 
     def __init__(self, process: subprocess.Popen):
+        self._command = process
         self.process = psutil.Process(process.pid)
         self._children: dict[tuple[int, float], psutil.Process] = {}
         self._lock = threading.Lock()
@@ -96,6 +129,44 @@ class _ProcessWatch:
         self._done.set()
         self._thread.join(timeout=2)
         return self.snapshot()
+
+    @staticmethod
+    def _cleanup_descendants(children: list[psutil.Process]):
+        # psutil Process identity includes creation time, preventing signals from
+        # being sent to a reused PID. Only observed descendants of our child count.
+        alive = [child for child in children if child.is_running()]
+        for child in reversed(alive):
+            try:
+                child.terminate()
+            except psutil.NoSuchProcess:
+                pass
+        _, alive = psutil.wait_procs(alive, timeout=2)
+        for child in alive:
+            try:
+                child.kill()
+            except psutil.NoSuchProcess:
+                pass
+        _, alive = psutil.wait_procs(alive, timeout=2)
+        if alive:
+            raise HarnessError("Owned child processes did not terminate")
+
+    def close(self, timeout: float, *, interrupt: bool = False):
+        """Give the owner time to unwind, then reap its observed descendants."""
+        process = self._command
+        children = self.snapshot()
+        try:
+            if process.poll() is None:
+                process.send_signal(signal.SIGINT if interrupt else signal.SIGTERM)
+                try:
+                    process.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    # Recheck for children spawned during graceful shutdown.
+                    children += self.snapshot()
+                    process.kill()
+                    process.wait(timeout=5)
+        finally:
+            children += self.stop()
+            self._cleanup_descendants(list(set(children)))
 
 
 class ApplicationHarness:
@@ -131,7 +202,8 @@ class ApplicationHarness:
         executable = shutil.which(command[0]) if command else None
         if not executable:
             raise ValueError("Supply an available installed Core command or binary")
-        command[0] = str(Path(executable).resolve())
+        # Resolving a venv's Python symlink would execute the base interpreter.
+        command[0] = str(Path(executable).absolute())
         if port is not None and not 1 <= port <= 65535:
             raise ValueError("port must be between 1 and 65535")
         self.startup_timeout = _positive(startup_timeout, "startup_timeout")
@@ -162,30 +234,7 @@ class ApplicationHarness:
                 port = reservation.getsockname()[1]
         self.port = port
         self.base_url = f"http://127.0.0.1:{port}"
-        # Retain only platform essentials. Global Toolframe/Python/uv/DB settings,
-        # proxy credentials and user config are never inherited by the child.
-        self._environment = {
-            name: os.environ[name]
-            for name in ("PATH", "SYSTEMROOT", "WINDIR", "LANG", "LC_ALL")
-            if name in os.environ
-        }
-        private_home = self._root / "user"
-        private_home.mkdir(mode=0o700)
-        temporary = self._root / "tmp"
-        temporary.mkdir(mode=0o700)
-        self._environment.update(
-            HOME=str(private_home),
-            USERPROFILE=str(private_home),
-            XDG_CONFIG_HOME=str(private_home / ".config"),
-            XDG_CACHE_HOME=str(private_home / ".cache"),
-            TMPDIR=str(temporary),
-            TMP=str(temporary),
-            TEMP=str(temporary),
-            UV_CACHE_DIR=str(self._root / "uv-cache"),
-            UV_NO_CONFIG="1",
-            TOOLFRAME_RUNTIME_ROOT=str(self._root / "launcher-runtime"),
-            PYTHONUNBUFFERED="1",
-        )
+        self._environment = _private_environment(self._root)
         if uv_command is not None:
             self._environment["TOOLFRAME_UV"] = str(Path(shutil.which(str(uv_command))))
         if wheelhouse is not None:
@@ -197,6 +246,18 @@ class ApplicationHarness:
         self._initialized = False
         self._closed = False
         self._log_counter = 0
+        self.plugin_id: str | None = None
+        self._setup_deadline: float | None = None
+
+    def _bounded(self, timeout: float) -> float:
+        if self._setup_deadline is None:
+            return timeout
+        remaining = self._setup_deadline - time.monotonic()
+        if remaining <= 0:
+            raise HarnessTimeout(
+                f"Application setup deadline expired; output: {self.output_directory}"
+            )
+        return min(timeout, remaining)
 
     @property
     def home(self) -> Path:
@@ -232,11 +293,10 @@ class ApplicationHarness:
 
     def _redact(self, text: str) -> str:
         try:
-            text = text.replace(self._token(), "[REDACTED]")
+            token = self._token()
         except HarnessError:
-            pass
-        text = re.sub(r"(?i)(Bearer\s+)[^\s\"'<>]+", r"\1[REDACTED]", text)
-        return re.sub(r"(?i)([?&]token=)[^&\s\"'<>]+", r"\1[REDACTED]", text)
+            token = None
+        return redact(text, token)
 
     def _argv(self, args: Sequence[str]) -> list[str]:
         return [*self.core_command, "--home", str(self.home), "--json", *args]
@@ -244,42 +304,6 @@ class ApplicationHarness:
     def _log(self, label: str) -> Path:
         self._log_counter += 1
         return self.output_directory / f"{self._log_counter:03d}-{label}.log"
-
-    @staticmethod
-    def _cleanup_descendants(children: list[psutil.Process]):
-        # psutil Process identity includes creation time, preventing signals from
-        # being sent to a reused PID. Only observed descendants of our child count.
-        alive = [child for child in children if child.is_running()]
-        for child in reversed(alive):
-            try:
-                child.terminate()
-            except psutil.NoSuchProcess:
-                pass
-        _, alive = psutil.wait_procs(alive, timeout=2)
-        for child in alive:
-            try:
-                child.kill()
-            except psutil.NoSuchProcess:
-                pass
-        _, alive = psutil.wait_procs(alive, timeout=2)
-        if alive:
-            raise HarnessError("Owned child processes did not terminate")
-
-    def _terminate(self, process: subprocess.Popen, watch: _ProcessWatch):
-        children = watch.snapshot()
-        try:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=self.shutdown_timeout)
-                except subprocess.TimeoutExpired:
-                    # Recheck for children spawned during graceful shutdown.
-                    children += watch.snapshot()
-                    process.kill()
-                    process.wait(timeout=5)
-        finally:
-            children += watch.stop()
-            self._cleanup_descendants(list(set(children)))
 
     def cli(
         self, *args: str, timeout: float | None = None, check: bool = True
@@ -309,13 +333,13 @@ class ApplicationHarness:
         watch = _ProcessWatch(process)
         expired = False
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
+            stdout, stderr = process.communicate(timeout=self._bounded(timeout))
         except subprocess.TimeoutExpired:
             expired = True
-            self._terminate(process, watch)
+        finally:
+            watch.close(self.shutdown_timeout)
+        if expired:
             stdout, stderr = process.communicate(timeout=5)
-        else:
-            self._terminate(process, watch)
         clean_stdout = self._redact(stdout.decode("utf-8", errors="replace"))
         clean_stderr = self._redact(stderr.decode("utf-8", errors="replace"))
         output.write_text(
@@ -344,11 +368,10 @@ class ApplicationHarness:
         return self
 
     def _capture(self, stream, output: Path):
-        with output.open("w", encoding="utf-8") as handle:
-            for line in iter(stream.readline, b""):
-                handle.write(self._redact(line.decode("utf-8", errors="replace")))
+        with stream, output.open("w", encoding="utf-8") as handle:
+            for record in diagnostic_records(stream):
+                handle.write(self._redact(record))
                 handle.flush()
-        stream.close()
 
     def start(self) -> ApplicationHarness:
         self._ensure_open()
@@ -373,8 +396,8 @@ class ApplicationHarness:
             )
             reader.start()
             self._reader_threads.append(reader)
-        deadline = time.monotonic() + self.startup_timeout
         try:
+            deadline = time.monotonic() + self._bounded(self.startup_timeout)
             while time.monotonic() < deadline:
                 self._alive()
                 try:
@@ -404,7 +427,7 @@ class ApplicationHarness:
         """Gracefully stop this Core, then reap only its observed descendants."""
         if self._process is not None:
             try:
-                self._terminate(self._process, self._serve_watch)
+                self._serve_watch.close(self.shutdown_timeout)
             finally:
                 self._process = None
                 self._serve_watch = None
@@ -436,6 +459,8 @@ class ApplicationHarness:
         # to an external target; consumers may inspect Location themselves.
         if kwargs.pop("follow_redirects", False):
             raise ValueError("Harness requests must not follow redirects")
+        if self._setup_deadline is not None:
+            kwargs["timeout"] = self._bounded(kwargs.get("timeout", 5))
         return self._client.request(method, path, headers=headers, **kwargs)
 
     def status(self) -> dict:
@@ -546,6 +571,13 @@ class ApplicationHarness:
         raise HarnessTimeout(
             f"Operation deadline expired; output: {self.output_directory}"
         )
+
+    def mcp_client(self, *, bearer: str | None = None):
+        """Open the app's public MCP endpoint without management credentials."""
+        from .mcp import connect_mcp
+
+        self._ensure_open()
+        return connect_mcp(self.base_url + "/mcp", bearer=bearer)
 
     def service_call(
         self,

@@ -80,3 +80,14 @@ the public SDK contract in the current environment. It does not establish
 general schema subsumption, Core admission or authorization, dependency wheel
 availability, database migrations, health behavior, or a successful dashboard or
 MCP provider integration. Use [ApplicationHarness](harness.md) for those tests.
+
+## MCP resources and prompts
+
+With SDK 0.4.4, pass `kind="mcp.resource"` or `kind="mcp.prompt"` to
+`ResourceExample`. The default remains `mcp.tool`. Reads take an empty object.
+Prompt arguments are strings and prompt examples return a nonempty list of
+role and text objects. Dynamic resources and prompts require a read-only
+business method. Packaged checks require the owning wheel to be installed.
+For tools declaring `result_format="mcp"`, supply the complete envelope.
+The resource schema validates `structuredContent` while the method schema
+validates the full result. Diagnostics omit example values.

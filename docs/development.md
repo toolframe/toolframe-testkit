@@ -1,19 +1,23 @@
 # Development and verification
 
 The testkit repository is independently buildable. Runtime dependencies are
-`toolframe-sdk>=0.4.0,<1`, `httpx`, `tomlkit`, `psutil`, `pydantic`, and `jsonschema`;
-pytest is available
-through the `[pytest]` extra. Python 3.14 or newer is required. Consumer-style installation can use PyPI or an explicitly built local wheelhouse.
+`toolframe-sdk>=0.4.0,<1`, `httpx`, `tomlkit`, `psutil`, `pydantic`, and `jsonschema`.
+Use the `pytest` extra for fixtures and the `mcp` extra for the Streamable
+HTTP client. Python 3.14 or newer is required. Consumer installations can
+use PyPI or an explicitly built local wheelhouse.
 
 ## Local environment
 
 Install the current checkout with its development tools and published
-dependencies. Build the service plugin fixture for the clean-install check.
+dependencies. For x86_64 CPython 3.14 on macOS, add the
+[Intel companion requirement](harness.md#intel-macos) to the same
+`uv pip install` command. Build the service plugin fixture for the
+clean-install check.
 
 ```sh
 mkdir -p build/wheelhouse
 uv venv --python 3.14 .venv
-uv pip install --python .venv/bin/python --no-sources --group dev -e '.[pytest]'
+uv pip install --python .venv/bin/python --no-sources --group dev -e '.[mcp,pytest]'
 uv build --no-sources --wheel --out-dir build/wheelhouse \
   tests/assets/service-plugin
 ```
@@ -29,9 +33,11 @@ Run the package checks from this repository:
 uv build --no-sources
 ```
 
-The normal unit suite uses a fake command for process-boundary behavior and does
-not start Core. The fixture plugin under
-`tests/assets/service-plugin` is a separately packaged business plugin named
+The normal unit suite uses a fake command for CLI and HTTP behavior.
+It exercises the installed adapter script, explicit selectors, deadlines,
+interruption, descendant cleanup and output redaction without starting Core.
+The fixture plugin under `tests/assets/service-plugin` is a separately packaged
+business plugin named
 `toolframe-testkit-fixture` (fixture id `fixture-records`). It uses the public
 SDK and SQLite storage contract and is a test asset, not part of the testkit
 production wheel.
@@ -39,9 +45,10 @@ production wheel.
 ## Installed Core run
 
 The [release validation command](releasing.md#validate) exercises the installed
-Core scenario using the published Core and SQLite provider and builds the
-records fixture. To test sibling development checkouts, build their wheels in
-the same directory as the fixture and install those exact files.
+records plugin on both published and candidate Core. It also builds and
+tests the MCP provider and Reading List example on candidate Core. To run
+just the records scenarios against sibling development checkouts, build
+their wheels in the same directory as the fixture and install those files.
 
 ```sh
 for project in toolframe-sdk fastapi-cordis toolframe-core toolframe-sql-sqlite; do
@@ -62,7 +69,11 @@ export TOOLFRAME_TESTKIT_FIXTURE_WHEEL="$PWD/build/wheelhouse/toolframe_testkit_
   --toolframe-output-directory build/installed-core
 ```
 
-The scenario checks public listing, anonymous privileged-call denial
+The adapter scenario runs a selected pytest node against the installed
+records wheel. It verifies that `toolframe_application` can append an
+authenticated record in a fresh SQLite store.
+
+The lower-level scenario checks public listing, anonymous privileged-call denial
 (`401 authentication_required`), management authorization (`200`), internal-call
 denial (`403 forbidden`), public write denial (`403 forbidden`), schema rejection
 (`400 handler_failed` at the Core 0.6 boundary), durable append, reload, disable,
@@ -95,8 +106,9 @@ requires the separate Core and plugin wheels described above.
 
 ## Environment boundaries
 
-Ubuntu CI exercises the installed Python Core command with SQLite. The macOS
-job exercises the process harness, loopback HTTP polling and pytest fixture
-lifecycle. Dashboard and MCP provider flows, federated and password-grant
-authentication, binary launchers, PostgreSQL and Windows require their own
-environments.
+Ubuntu CI exercises installed Core with SQLite and a public
+[Streamable HTTP MCP endpoint](harness.md#mcp-clients). The macOS job checks
+the process harness, loopback HTTP polling and pytest fixture lifecycle.
+Dashboard and browser rendering, authenticated MCP clients, federated and
+password-grant authentication, binary launchers, PostgreSQL and Windows
+require separate checks.
