@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -26,12 +27,15 @@ def test_reading_list_on_installed_core(request):
     async def exercise():
         async with app.mcp_client() as client:
             (tool,) = (await client.list_tools()).tools
+            assert tool.name == "reading-list__list"
             uri = tool.meta["ui"]["resourceUri"]
+            assert uri == "ui://reading-list/list.html"
             resources = (await client.list_resources()).resources
             assert uri in {r.uri for r in resources}
-            assert (await client.read_resource(uri)).contents[0].mime_type == (
-                "text/html;profile=mcp-app"
-            )
+            (page,) = (await client.read_resource(uri)).contents
+            assert page.mime_type == "text/html;profile=mcp-app"
+            with zipfile.ZipFile(wheels[1]) as example:
+                assert page.text.encode() == example.read("reading_list/list.html")
             assert "explore" in {p.name for p in (await client.list_prompts()).prompts}
             prompt = await client.get_prompt("explore", {"topic": "oceans"})
             assert "oceans" in prompt.messages[0].content.text

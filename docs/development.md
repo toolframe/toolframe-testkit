@@ -1,9 +1,10 @@
 # Development and verification
 
 The testkit repository is independently buildable. Runtime dependencies are
-`toolframe-sdk>=0.4.0,<1`, `httpx`, `tomlkit`, `psutil`, `pydantic`, and `jsonschema`;
-pytest is available
-through the `[pytest]` extra. Python 3.14 or newer is required. Consumer-style installation can use PyPI or an explicitly built local wheelhouse.
+`toolframe-sdk>=0.4.0,<1`, `httpx`, `tomlkit`, `psutil`, `pydantic`, and `jsonschema`.
+Use the `pytest` extra for fixtures and the `mcp` extra for the Streamable
+HTTP client. Python 3.14 or newer is required. Consumer installations can
+use PyPI or an explicitly built local wheelhouse.
 
 ## Local environment
 
@@ -13,7 +14,7 @@ dependencies. Build the service plugin fixture for the clean-install check.
 ```sh
 mkdir -p build/wheelhouse
 uv venv --python 3.14 .venv
-uv pip install --python .venv/bin/python --no-sources --group dev -e '.[pytest]'
+uv pip install --python .venv/bin/python --no-sources --group dev -e '.[mcp,pytest]'
 uv build --no-sources --wheel --out-dir build/wheelhouse \
   tests/assets/service-plugin
 ```
@@ -41,9 +42,10 @@ production wheel.
 ## Installed Core run
 
 The [release validation command](releasing.md#validate) exercises the installed
-Core scenario using the published Core and SQLite provider and builds the
-records fixture. To test sibling development checkouts, build their wheels in
-the same directory as the fixture and install those exact files.
+records plugin on both published and candidate Core. It also builds and
+tests the MCP provider and Reading List example on candidate Core. To run
+just the records scenarios against sibling development checkouts, build
+their wheels in the same directory as the fixture and install those files.
 
 ```sh
 for project in toolframe-sdk fastapi-cordis toolframe-core toolframe-sql-sqlite; do
@@ -101,8 +103,9 @@ requires the separate Core and plugin wheels described above.
 
 ## Environment boundaries
 
-Ubuntu CI exercises the installed Python Core command with SQLite. The macOS
-job exercises the process harness, loopback HTTP polling and pytest fixture
-lifecycle. Dashboard and MCP provider flows, federated and password-grant
-authentication, binary launchers, PostgreSQL and Windows require their own
-environments.
+Ubuntu CI exercises installed Core with SQLite and a public
+[Streamable HTTP MCP endpoint](harness.md#mcp-clients). The macOS job checks
+the process harness, loopback HTTP polling and pytest fixture lifecycle.
+Dashboard and browser rendering, authenticated MCP clients, federated and
+password-grant authentication, binary launchers, PostgreSQL and Windows
+require separate checks.

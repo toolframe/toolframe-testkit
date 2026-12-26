@@ -70,6 +70,12 @@ jobs:
           manifest=../build/pypi/SHA256SUMS
           diff -u <(printf '%s\n' "${files[@]}" | LC_ALL=C sort) <(cut -c67- "$manifest" | LC_ALL=C sort)
           sha256sum --check --strict "$manifest"
+          selection=../build/pypi/candidate
+          cmp -- "${wheels[0]}" "$selection/candidates/${wheels[0]}"
+          test -s ../build/pypi/application/pytest.xml
+          test -s "$selection/pytest.xml"
+          test -s "$selection/sources.json"
+          test -s "$selection/worker-wheels.json"
       - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
         with:
           packages-dir: dist/

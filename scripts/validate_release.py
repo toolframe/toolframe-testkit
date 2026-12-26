@@ -10,12 +10,12 @@ import subprocess
 import tarfile
 import tempfile
 import tomllib
-import xml.etree.ElementTree as ET
 import zipfile
 from email.parser import BytesParser
 from pathlib import Path
 
 import ci_dependencies
+import release_candidates
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = "3.14.7"
@@ -24,6 +24,7 @@ INSTALLED_CHECK = """
 import importlib, importlib.metadata as m, json, pathlib, sys
 name, version, artifact, expected_entries = sys.argv[1:]
 assert m.version(name) == version
+assert {"mcp", "pytest"} <= set(m.metadata(name).get_all("Provides-Extra", []))
 distribution = m.distribution(name)
 direct = json.loads(distribution.read_text('direct_url.json') or '{}')
 assert pathlib.Path.from_uri(direct['url']).samefile(artifact)
@@ -87,16 +88,26 @@ def main():
         key: value
         for key, value in os.environ.items()
         if key
-        not in {"VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME", "UV_PROJECT_ENVIRONMENT"}
+        not in {
+            "VIRTUAL_ENV",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "UV_PROJECT_ENVIRONMENT",
+            "UV_CONSTRAINT",
+            "PYTEST_ADDOPTS",
+            "PYTEST_PLUGINS",
+            "PYTEST_CURRENT_TEST",
+        }
+        and not key.startswith("TOOLFRAME_")
     }
     env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
     with tempfile.TemporaryDirectory(prefix=f"{project['name']}-release-") as temporary:
         work = Path(temporary)
 
-        def run(*command, cwd=ROOT):
+        def run(*command, cwd=ROOT, extra_env=None):
             command = list(map(str, command))
             print("+ " + " ".join(command), flush=True)
-            subprocess.run(command, cwd=cwd, env=env, check=True)
+            subprocess.run(command, cwd=cwd, env=env | (extra_env or {}), check=True)
 
         def environment(name):
             path = work / name
@@ -152,7 +163,7 @@ def main():
                 *links,
                 f"{wheel}[pytest]",
             )
-            (ROOT / "build").mkdir(exist_ok=True)
+            (ROOT / "build/release-tests").mkdir(parents=True, exist_ok=True)
             run(
                 python,
                 "-I",
@@ -162,7 +173,7 @@ def main():
                 "-p",
                 "no:cacheprovider",
                 "--basetemp",
-                ROOT / "build/release-tests",
+                ROOT / "build/release-tests/macos",
                 "tests/test_adapter.py",
                 "tests/test_application.py",
                 "tests/test_harness_process.py",
@@ -227,66 +238,11 @@ def main():
             sdist,
         )
 
-        extras = sorted(project.get("optional-dependencies", {}))
-        requirement = str(wheel) + ("[" + ",".join(extras) + "]" if extras else "")
         groups = document.get("dependency-groups", {})
         development = [*groups.get("dev", []), *groups.get("integration", [])]
         assert all(isinstance(item, str) for item in development)
-        python = environment("tests")
-        run(
-            "uv",
-            "pip",
-            "install",
-            "--python",
-            python,
-            "--no-sources",
-            *links,
-            requirement,
-            *development,
-        )
-        run("uv", "pip", "check", "--python", python)
-        if not args.skip_lint:
-            run(python, "-I", "-m", "ruff", "check", "src", "tests", "scripts")
-        application = selections / "application"
-        pinned = ci_dependencies.constraints(
-            application, wheel, work / "application.txt", application=True
-        )
-        env["UV_CONSTRAINT"] = str(pinned)
-        core = environment("installed-core")
-        run(
-            "uv",
-            "pip",
-            "install",
-            "--python",
-            core,
-            "--no-sources",
-            "--constraint",
-            pinned,
-            *links,
-            "toolframe-core",
-        )
-        run("uv", "pip", "check", "--python", core)
-        env["UV_CONSTRAINT"] = str(latest)
-        fixtures = work / "fixture-wheels"
-        run(
-            "uv",
-            "tool",
-            "run",
-            "--python",
-            PYTHON,
-            "--from",
-            "pip==26.3",
-            "pip",
-            "download",
-            "--only-binary=:all:",
-            "--dest",
-            fixtures,
-            "--constraint",
-            pinned,
-            *links,
-            "toolframe-sql-sqlite",
-        )
-        (sdk,) = fixtures.glob("toolframe_sdk-*.whl")
+        tests = ROOT / "build/release-tests"
+        tests.mkdir(parents=True, exist_ok=True)
         run(
             "uv",
             "build",
@@ -295,47 +251,146 @@ def main():
             "--python",
             PYTHON,
             "--out-dir",
-            fixtures,
+            work / "records",
             ROOT / "tests/assets/service-plugin",
         )
-        (storage,) = fixtures.glob("toolframe_sql_sqlite-*.whl")
-        (fixture,) = fixtures.glob("toolframe_testkit_fixture-*.whl")
-        env.update(
-            TOOLFRAME_TESTKIT_STORAGE_WHEEL=str(storage),
-            TOOLFRAME_TESTKIT_FIXTURE_WHEEL=str(fixture),
-        )
-        (ROOT / "build").mkdir(exist_ok=True)
-        report = work / "pytest.xml"
-        run(
-            python,
-            "-I",
-            "-m",
-            "pytest",
-            "-q",
-            "--basetemp",
-            ROOT / "build/release-tests",
-            "-p",
-            "no:cacheprovider",
-            "-p",
-            "toolframe_testkit.pytest_plugin",
-            "--toolframe-core-command",
-            shlex.join(
-                (
-                    "env",
-                    "TOOLFRAME_OFFLINE=1",
-                    f"TOOLFRAME_SDK_WHEEL={sdk}",
-                    str(core.with_name("toolframe-core")),
+        (fixture,) = (work / "records").glob("toolframe_testkit_fixture-*.whl")
+
+        def validate_installed(selection, pinned, *, candidates=()):
+            candidate = bool(candidates)
+            label = selection.name
+            test_constraints = pinned if candidate else latest
+            env["UV_CONSTRAINT"] = str(test_constraints)
+            python = environment(f"{label}-tests")
+            # The full suite must work with the wheel's extras alone. Keep the
+            # development tools in the published-Core environment for lint.
+            dependencies = [] if candidate else development
+            run(
+                "uv",
+                "pip",
+                "install",
+                "--python",
+                python,
+                "--no-sources",
+                *links,
+                f"{wheel}[mcp,pytest]",
+                *dependencies,
+            )
+            run("uv", "pip", "check", "--python", python)
+            if not candidate and not args.skip_lint:
+                run(python, "-I", "-m", "ruff", "check", "src", "tests", "scripts")
+
+            core_input, *plugins = candidates or ("toolframe-core",)
+            env["UV_CONSTRAINT"] = str(pinned)
+            core = environment(f"{label}-core")
+            run(
+                "uv",
+                "pip",
+                "install",
+                "--python",
+                core,
+                "--no-sources",
+                "--constraint",
+                pinned,
+                *links,
+                core_input,
+            )
+            run("uv", "pip", "check", "--python", core)
+            env["UV_CONSTRAINT"] = str(test_constraints)
+            fixtures = work / f"{label}-wheels"
+            run(
+                "uv",
+                "tool",
+                "run",
+                "--python",
+                PYTHON,
+                "--from",
+                "pip==26.3",
+                "pip",
+                "download",
+                "--only-binary=:all:",
+                "--dest",
+                fixtures,
+                "--constraint",
+                pinned,
+                *links,
+                "toolframe-sql-sqlite",
+                *plugins,
+            )
+            release_candidates.record_workers(selection, fixtures, fixture)
+            (sdk,) = fixtures.glob("toolframe_sdk-*.whl")
+            (storage,) = fixtures.glob("toolframe_sql_sqlite-*.whl")
+            wheels = {
+                "TOOLFRAME_TESTKIT_STORAGE_WHEEL": str(storage),
+                "TOOLFRAME_TESTKIT_FIXTURE_WHEEL": str(shutil.copy2(fixture, fixtures)),
+            }
+            if candidate:
+                wheels.update(
+                    TOOLFRAME_TESTKIT_MCP_WHEEL=str(fixtures / release_candidates.MCP),
+                    TOOLFRAME_TESTKIT_READING_LIST_WHEEL=str(
+                        fixtures / release_candidates.EXAMPLE
+                    ),
                 )
-            ),
-            "--toolframe-find-links",
-            fixtures,
-            "--toolframe-output-directory",
-            ROOT / "build/release-tests/installed-core/build",
-            f"--junitxml={report}",
-            "tests",
+            report = selection / "pytest.xml"
+            run(
+                python,
+                "-I",
+                "-m",
+                "pytest",
+                "-q",
+                "-c",
+                ROOT / "pyproject.toml",
+                "--basetemp",
+                tests / label,
+                "-p",
+                "no:cacheprovider",
+                "-p",
+                "toolframe_testkit.pytest_plugin",
+                "--toolframe-core-command",
+                shlex.join(
+                    (
+                        "env",
+                        "TOOLFRAME_OFFLINE=1",
+                        f"TOOLFRAME_SDK_WHEEL={sdk}",
+                        str(core.with_name("toolframe-core")),
+                    )
+                ),
+                "--toolframe-find-links",
+                fixtures,
+                "--toolframe-output-directory",
+                tests / label / "installed-core/build",
+                f"--junitxml={report}",
+                "tests" if candidate else "tests/test_installed_core.py",
+                extra_env=wheels,
+            )
+            release_candidates.check_results(report, candidate=candidate)
+
+        application = selections / "application"
+        published = ci_dependencies.constraints(
+            application, wheel, work / "application.txt", application=True
         )
-        if ET.parse(report).find(".//testcase/skipped") is not None:
-            raise SystemExit("Package validation requires every test to run")
+        release_candidates.pin_dependencies(application, published)
+        validate_installed(application, published)
+
+        candidates, sources = release_candidates.build(work, run, PYTHON)
+        candidate = selections / "candidate"
+        ci_dependencies.resolve(
+            candidate,
+            wheel,
+            "latest",
+            candidates=candidates,
+            extra_requirements=(release_candidates.SDK, release_candidates.STORAGE),
+        )
+        pinned = ci_dependencies.constraints(
+            candidate,
+            wheel,
+            work / "candidate.txt",
+            candidates=candidates,
+        )
+        release_candidates.pin_dependencies(candidate, pinned)
+        (candidate / "sources.json").write_text(json.dumps(sources, indent=2) + "\n")
+        validate_installed(candidate, pinned, candidates=candidates)
+        env["UV_CONSTRAINT"] = str(latest)
 
         for name, artifact in (("wheel-consumer", wheel), ("sdist-consumer", sdist)):
             check_consumer(name, artifact)
