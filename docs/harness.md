@@ -105,3 +105,27 @@ terminates only that owned tree. It does not kill processes by global PID/name.
 The harness redacts its own management token and common bearer or `token=` query
 forms from retained output. It cannot guarantee redaction of arbitrary secrets
 that a plugin writes in its own logs.
+
+## MCP clients
+
+Install the Testkit wheel with its `mcp` extra. Use the public endpoint of a
+running harness application from an async test. The client uses the supplied
+MCP bearer key only. Omit the argument for a public endpoint.
+
+~~~python
+async with app.mcp_client(bearer=reader_key) as client:
+    tools = (await client.list_tools()).tools
+    resources = (await client.list_resources()).resources
+    prompts = (await client.list_prompts()).prompts
+    page = await client.read_resource("ui://reading-list/list.html")
+    prompt = await client.get_prompt("explore", {"topic": "oceans"})
+    result = await client.call_tool("reading-list__list", {})
+~~~
+
+For a separate installed application use `toolframe_testkit.mcp.connect_mcp`
+with its complete `/mcp` URL and the same optional bearer argument. The reading
+list integration test takes the provider and example wheel paths from
+`TOOLFRAME_TESTKIT_MCP_WHEEL` and `TOOLFRAME_TESTKIT_READING_LIST_WHEEL`.
+Run it with the same Core command and wheel directory as the other installed
+tests. It checks tool discovery, the HTML resource, prompt substitution and
+the separation of model and component data.

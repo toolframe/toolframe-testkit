@@ -23,6 +23,7 @@ Documentation = "https://github.com/toolframe/toolframe-testkit#readme"
 Issues = "https://github.com/toolframe/toolframe-testkit/issues"
 
 [project.optional-dependencies]
+mcp = ["mcp==2.2.0", "httpx2>=2,<3"]
 pytest = ["pytest>=8,<10"]
 
 [dependency-groups]

@@ -547,6 +547,13 @@ class ApplicationHarness:
             f"Operation deadline expired; output: {self.output_directory}"
         )
 
+    def mcp_client(self, *, bearer: str | None = None):
+        """Open the app's public MCP endpoint without management credentials."""
+        from .mcp import connect_mcp
+
+        self._ensure_open()
+        return connect_mcp(self.base_url + "/mcp", bearer=bearer)
+
     def service_call(
         self,
         owner: str,

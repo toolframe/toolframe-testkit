@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from importlib.metadata import entry_points
 from importlib.resources import files
 from typing import Any
 
@@ -13,6 +14,7 @@ from pydantic import ValidationError
 from toolframe_sdk import (
     SYSTEM_SCOPES,
     PluginDefinition,
+    PluginError,
     ServiceSpec,
     load_object,
     validate,
@@ -42,6 +44,7 @@ class ResourceExample:
     resource_id: str
     input: Any
     output: Any = _ABSENT
+    kind: str = "mcp.tool"
 
 
 @dataclass(frozen=True)
@@ -209,13 +212,30 @@ def check_definition(
     mcp = {}
     for index, resource in enumerate(checked.resources):
         path = ("resources", index)
-        if resource.kind == "mcp.tool":
+        if resource.kind in {"mcp.tool", "mcp.resource", "mcp.prompt"}:
+            key = (resource.kind, resource.id)
+            if not resource.data.get("method"):
+                mcp[key] = (resource, None, path)
+                if resource.kind == "mcp.resource" and check_packaged_resources:
+                    from toolframe_sdk.mcp import read_asset
+
+                    try:
+                        (ep,) = entry_points(group="toolframe.plugins", name=checked.id)
+                        read_asset(ep.value, resource)
+                    except PluginError, ValueError, ImportError, OSError:
+                        issue(
+                            "packaged_resource_unavailable",
+                            (*path, "data", "path"),
+                            "The owning wheel cannot supply this asset.",
+                            "Check the installed wheel, entry point and asset path.",
+                        )
+                continue
             spec = target(
                 resource.data["service"],
                 resource.data["method"],
                 (*path, "data", "method"),
             )
-            mcp[resource.id] = (resource, spec, path)
+            mcp[key] = (resource, spec, path)
             if resource.data["service"] not in checked.services and resource.data[
                 "service"
             ] not in {requirement.service for requirement in checked.requires.values()}:
@@ -243,8 +263,15 @@ def check_definition(
                 issue(
                     "resource_target_not_business",
                     (*path, "data", "method"),
-                    "MCP tools can expose only business service methods.",
+                    "MCP can expose only business service methods.",
                     "Target a business method with explicit scopes.",
+                )
+            elif spec and resource.kind != "mcp.tool" and not spec.read_only:
+                issue(
+                    "resource_target_writable",
+                    (*path, "data", "method"),
+                    "MCP prompts and resources require read-only methods.",
+                    "Target a read-only business method.",
                 )
         elif resource.kind == "dashboard.page" and load_entrypoints:
             entrypoint(resource.data["entrypoint"], (*path, "data", "entrypoint"))
@@ -280,7 +307,7 @@ def check_definition(
                 example(spec.output_schema, item.output, (*path, "output"))
     for index, item in enumerate(resource_examples):
         path = ("resource_examples", index)
-        found = mcp.get(item.resource_id)
+        found = mcp.get((item.kind, item.resource_id))
         if found is None:
             issue(
                 "resource_example_missing",
@@ -290,13 +317,43 @@ def check_definition(
             )
             continue
         resource, spec, _ = found
+        output = item.output
+        if item.kind != "mcp.tool" or resource.data.get("result_format") == "mcp":
+            from toolframe_sdk.mcp import (
+                McpPromptData,
+                McpToolResult,
+                PromptMessage,
+                validate_content,
+            )
+
+            try:
+                if item.kind == "mcp.prompt":
+                    McpPromptData.model_validate(resource.data).bind(item.input)
+                    if output is not _ABSENT:
+                        if not isinstance(output, list) or not output:
+                            raise ValueError
+                        for message in output:
+                            PromptMessage.model_validate(message)
+                elif item.kind == "mcp.resource":
+                    if item.input != {}:
+                        raise ValueError
+                    if output is not _ABSENT:
+                        validate_content(output, resource.data.get("encoding", "text"))
+                elif output is not _ABSENT:
+                    output = McpToolResult.model_validate(output).structured_content
+            except PluginError, ValueError, TypeError:
+                issue(
+                    "mcp_example_invalid",
+                    path,
+                    "Invalid MCP example.",
+                    "Check arguments, messages, content encoding and result shape.",
+                )
+                continue
         example(resource.data.get("input_schema", {}), item.input, (*path, "input"))
         if spec:
             example(spec.input_schema, item.input, (*path, "service_input"))
         if item.output is not _ABSENT:
-            example(
-                resource.data.get("output_schema", {}), item.output, (*path, "output")
-            )
+            example(resource.data.get("output_schema", {}), output, (*path, "output"))
             if spec:
                 example(spec.output_schema, item.output, (*path, "service_output"))
     return ContractReport(checked, tuple(issues))
