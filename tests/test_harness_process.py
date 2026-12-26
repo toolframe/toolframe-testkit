@@ -138,6 +138,24 @@ def test_cli_keeps_serialized_header_messages_valid_json(tmp_path):
     assert parsed["status"] == 401
 
 
+def test_cli_sanitizes_escaped_diagnostics_before_splitting_headers(tmp_path):
+    payload = {
+        "headers": [["Authorization", "Basic sensitive"]],
+        "message": 'Authorization: Digest realm="[]", response="sensitive"',
+        "status": 401,
+    }
+    escaped = json.dumps(json.dumps(payload))[1:-1]
+    text = cli_diagnostic(tmp_path, "start\nerror: " + escaped + "\nend\n")
+    assert text.startswith("start\nerror: ") and text.endswith("\nend\n")
+    decoded = json.loads('"' + text.splitlines()[1].removeprefix("error: ") + '"')
+    assert json.loads(decoded) == {
+        "headers": [["Authorization", "[REDACTED]"]],
+        "message": "Authorization: [REDACTED]",
+        "status": 401,
+    }
+    assert cli_diagnostic(tmp_path, text) == text
+
+
 def test_cli_fails_closed_on_excessively_nested_json(tmp_path):
     nested = "[" * 2000 + '{"token":"sensitive"}' + "]" * 2000
     text = cli_diagnostic(tmp_path, nested + "\n")

@@ -25,18 +25,7 @@ _FRAGMENT = re.compile(
 _DECODER = json.JSONDecoder()
 
 
-def _plain(text: str, token: str | None, depth: int) -> str:
-    # Some loggers escape a JSON message without its outer string quotes.
-    if r"\"" in text:
-        line = text.rstrip("\r\n")
-        try:
-            decoded = json.loads(f'"{line}"')
-        except json.JSONDecodeError:
-            pass
-        else:
-            clean = redact(decoded, token, depth=depth + 1)
-            if clean != decoded:
-                return json.dumps(clean)[1:-1] + text[len(line) :]
+def _plain(text: str) -> str:
     text = re.sub(r"(?i)(Bearer\s+)[^\s\"'<>]+", r"\1[REDACTED]", text)
     text = re.sub(r"(://)[^\s/@]+@", r"\1[REDACTED]@", text)
     return _ASSIGNMENT.sub(
@@ -76,6 +65,28 @@ def redact(text: str, token: str | None, *, depth: int = 0, field: str = "") -> 
     if token:
         text = text.replace(token, _MASK)
 
+    # Some loggers omit the outer quotes of an escaped message. Decode those
+    # lines before scanning fragments, keeping multiline JSON elsewhere intact.
+    if r"\"" not in text:
+        return _fragments(text, token, depth, field)
+    parts = []
+    start = 0
+    for line in re.finditer(r"[^\r\n]+", text):
+        if r"\"" not in line[0]:
+            continue
+        try:
+            decoded = json.loads(f'"{line[0]}"')
+        except json.JSONDecodeError:
+            continue
+        parts.append(_fragments(text[start : line.start()], token, depth, field))
+        clean = redact(decoded, token, depth=depth + 1, field=field)
+        parts.append(json.dumps(clean)[1:-1] if clean != decoded else line[0])
+        start = line.end()
+    parts.append(_fragments(text[start:], token, depth, field))
+    return "".join(parts)
+
+
+def _fragments(text, token, depth, field):
     # A serialized string may itself contain a whole HTTP header. Keep the
     # closing quote outside the header and preserve the original encoding depth.
     stripped = text.strip()
@@ -96,7 +107,7 @@ def redact(text: str, token: str | None, *, depth: int = 0, field: str = "") -> 
     start = cursor = 0
     while match := _FRAGMENT.search(text, cursor):
         if match[1]:
-            parts.append(_plain(text[start : match.start()], token, depth))
+            parts.append(_plain(text[start : match.start()]))
             parts.append(match[1] + _MASK)
             start = cursor = match.end()
             continue
@@ -109,7 +120,7 @@ def redact(text: str, token: str | None, *, depth: int = 0, field: str = "") -> 
             cursor = match.end()
             continue
         prefix = text[start : match.start()]
-        parts.append(_plain(prefix, token, depth))
+        parts.append(_plain(prefix))
         fragment = text[match.start() : end]
         if _BEFORE_JSON.search(prefix):
             fragment = _MASK
@@ -119,5 +130,5 @@ def redact(text: str, token: str | None, *, depth: int = 0, field: str = "") -> 
                 fragment = json.dumps(clean, indent=2 if "\n" in fragment else None)
         parts.append(fragment)
         start = cursor = end
-    parts.append(_plain(text[start:], token, depth))
+    parts.append(_plain(text[start:]))
     return "".join(parts)
