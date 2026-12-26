@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import shutil
 import signal
 import socket
@@ -22,6 +21,8 @@ from urllib.parse import quote, urlsplit
 import httpx
 import psutil
 import tomlkit
+
+from ._redaction import redact
 
 
 class HarnessError(RuntimeError):
@@ -292,23 +293,10 @@ class ApplicationHarness:
 
     def _redact(self, text: str) -> str:
         try:
-            text = text.replace(self._token(), "[REDACTED]")
+            token = self._token()
         except HarnessError:
-            pass
-        text = re.sub(r"(?i)(Bearer\s+)[^\s\"'<>]+", r"\1[REDACTED]", text)
-        text = re.sub(r"(://)[^\s/@]+@", r"\1[REDACTED]@", text)
-        return re.sub(
-            r"""(?ix)
-            ((?:password|passphrase|secret|token|credential|api[_-]?key)
-             ["']?\s*[:=]\s*)
-            ("(?:\\.|[^"\\])*"|'[^']*'|[^\s&,"'<>}\]]+)
-            """,
-            lambda m: (
-                m[1]
-                + ('"[REDACTED]"' if '"' in m[1] or m[2][0] == '"' else "[REDACTED]")
-            ),
-            text,
-        )
+            token = None
+        return redact(text, token)
 
     def _argv(self, args: Sequence[str]) -> list[str]:
         return [*self.core_command, "--home", str(self.home), "--json", *args]

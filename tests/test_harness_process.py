@@ -1,5 +1,6 @@
 """Process-boundary tests using a fake command; no Core authority evidence."""
 
+import json
 import sys
 from pathlib import Path
 
@@ -12,6 +13,14 @@ FAKE_COMMAND = r"""
 import json, pathlib, subprocess, sys, time
 home = pathlib.Path(sys.argv[sys.argv.index("--home") + 1])
 command = sys.argv[sys.argv.index("--json") + 1]
+details = json.dumps({"password": "sensitive pass", "api_key": 'sensitive "key"',
+                      "token": "sensitive token", "status": "failed"})
+diagnostic = json.dumps({
+    "error": {"code": "handler_failed", "message": details +
+              "; passphrase=sensitive; https://user:sensitive@host; Bearer sensitive"},
+    "items": [{"client_secret": {"nested": "sensitive"}, "token_count": 2}],
+    "nested": json.dumps({"message": details}),
+})
 if command == "init":
     home.mkdir(exist_ok=True)
     (home / "toolframe.toml").write_text(
@@ -27,6 +36,10 @@ elif command == "offline":
 elif command == "status":
     print(json.dumps({"token": "private-owned-token", "ready": True}))
     print("Bearer another-secret", file=sys.stderr)
+elif command == "diagnostic":
+    print(diagnostic)
+    print("failure: " + diagnostic, file=sys.stderr)
+    sys.exit(1)
 elif command == "plugin":
     print(json.dumps({"source": sys.argv[sys.argv.index("add") + 1]}))
 elif command == "wait":
@@ -34,6 +47,7 @@ elif command == "wait":
     print("begin child=" + str(child.pid), flush=True)
     time.sleep(30)
 elif command == "serve":
+    print("startup: " + diagnostic, file=sys.stderr, flush=True)
     if "--orphan" in sys.argv:
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         print("early child=" + str(child.pid), flush=True)
@@ -65,6 +79,35 @@ def test_cli_output_redacts_owned_token_and_teardown_keeps_logs(tmp_path):
     assert all("private-owned-token" not in p.read_text() for p in logs.glob("*.log"))
 
 
+def test_cli_redacts_nested_json_without_losing_diagnostics(tmp_path):
+    app = harness(tmp_path)
+    try:
+        app.initialize()
+        result = app.cli("diagnostic", check=False)
+    finally:
+        app.close()
+    assert result.returncode == 1
+    assert (
+        "sensitive"
+        not in result.stdout + result.stderr + result.output_file.read_text()
+    )
+    parsed = result.json()
+    assert json.loads(result.stderr.removeprefix("failure: ")) == parsed
+    assert json.loads(result.output_file.read_text().split("[stderr]")[0]) == parsed
+    assert parsed["items"] == [{"client_secret": "[REDACTED]", "token_count": 2}]
+    assert parsed["error"]["code"] == "handler_failed"
+    message = parsed["error"]["message"]
+    assert "https://[REDACTED]@host" in message and "Bearer [REDACTED]" in message
+    expected = {
+        "password": "[REDACTED]",
+        "api_key": "[REDACTED]",
+        "token": "[REDACTED]",
+        "status": "failed",
+    }
+    assert json.loads(message.split(";")[0]) == expected
+    assert json.loads(json.loads(parsed["nested"])["message"]) == expected
+
+
 def test_cli_timeout_is_bounded_and_retains_child_output(tmp_path):
     app = harness(tmp_path)
     unrelated = psutil.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
@@ -93,7 +136,12 @@ def test_failed_start_cleans_owned_home_and_reports_log_location(tmp_path):
         with app:
             pytest.fail("Failed command must never enter the context")
     assert not home.exists()
-    assert list(app.output_directory.glob("*.log"))
+    (log,) = app.output_directory.glob("*serve-stderr.log")
+    text = log.read_text()
+    assert "sensitive" not in text
+    assert (
+        json.loads(text.removeprefix("startup: "))["error"]["code"] == "handler_failed"
+    )
 
 
 def test_missing_core_command_fails_before_starting_application(tmp_path):
@@ -208,5 +256,18 @@ def test_only_explicit_toolframe_offline_is_forwarded(tmp_path, monkeypatch, val
     try:
         expected = "1" if value == "1" else None
         assert app.cli("offline").json() == [expected, expected]
+    finally:
+        app.close()
+
+
+def test_escaped_diagnostics_and_structured_credentials(tmp_path):
+    app = harness(tmp_path)
+    try:
+        escaped = json.dumps(json.dumps({"apiKey": "sensitive", "code": 42}))[1:-1]
+        text = app._redact("error: " + escaped + "\n")
+        assert "sensitive" not in text and "42" in text and text.endswith("\n")
+        assert (
+            app._redact('credential={"value": "sensitive"}') == "credential=[REDACTED]"
+        )
     finally:
         app.close()

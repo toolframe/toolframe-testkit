@@ -190,9 +190,12 @@ needs Core's local-control mode.
 
 Teardown tracks observed descendants by PID and process creation time, then
 terminates only that owned tree. It does not kill processes by global PID/name.
-The harness redacts its own management token and common bearer or `token=` query
-forms from retained output. It cannot guarantee redaction of arbitrary secrets
-that a plugin writes in its own logs.
+The harness masks its management token, bearer credentials, URL user info
+and common credential fields such as `password`, `api_key` and `token` in
+`CLIResult` and retained logs. It also checks nested JSON and serialized
+error messages, preserving other fields for diagnosis. Keep secrets out of
+plugin output. Custom formats and arbitrary plugin logs can still expose
+sensitive values.
 
 ## MCP clients
 
