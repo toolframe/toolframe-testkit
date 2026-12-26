@@ -64,13 +64,15 @@ def _find_link(value: str | Path) -> str:
 
 
 def _private_environment(root: Path) -> dict[str, str]:
-    # Retain only platform essentials. Global Toolframe/Python/uv/DB settings,
-    # proxy credentials and user config are never inherited by the child.
+    # Retain platform essentials and Core's explicit offline policy. Never
+    # inherit user configuration, package indexes, credentials or DB settings.
     environment = {
         name: os.environ[name]
         for name in ("PATH", "SYSTEMROOT", "WINDIR", "LANG", "LC_ALL")
         if name in os.environ
     }
+    if os.environ.get("TOOLFRAME_OFFLINE") == "1":
+        environment.update(TOOLFRAME_OFFLINE="1", UV_OFFLINE="1")
     private_home = root / "user"
     private_home.mkdir(mode=0o700)
     temporary = root / "tmp"

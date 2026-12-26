@@ -14,6 +14,9 @@ mode = sys.argv[1]
 state = home / "state.json"
 token = home / ".toolframe" / "management.token"
 assert Path.cwd() == home
+if mode == "offline":
+    assert os.environ["TOOLFRAME_OFFLINE"] == os.environ["UV_OFFLINE"] == "1"
+    assert not {"UV_INDEX_URL", "UV_CONSTRAINT"} & os.environ.keys()
 assert not {"TOOLFRAME_HOME", "DATABASE_URL", "PYTEST_ADDOPTS"} & os.environ.keys()
 
 

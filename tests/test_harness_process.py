@@ -21,6 +21,9 @@ if command == "init":
     (home / ".toolframe").mkdir()
     (home / ".toolframe/management.token").write_text("private-owned-token")
     print(json.dumps({"initialized": True}))
+elif command == "offline":
+    import os
+    print(json.dumps([os.getenv("TOOLFRAME_OFFLINE"), os.getenv("UV_OFFLINE")]))
 elif command == "status":
     print(json.dumps({"token": "private-owned-token", "ready": True}))
     print("Bearer another-secret", file=sys.stderr)
@@ -191,5 +194,19 @@ def test_output_masks_named_credentials_and_url_authentication(tmp_path):
         assert "next=ok" in text
         assert text.count("[REDACTED]") == 6
         assert app._redact('{"token": 123}') == '{"token": "[REDACTED]"}'
+    finally:
+        app.close()
+
+
+@pytest.mark.parametrize("value", [None, "0", "true", "1"])
+def test_only_explicit_toolframe_offline_is_forwarded(tmp_path, monkeypatch, value):
+    monkeypatch.delenv("TOOLFRAME_OFFLINE", raising=False)
+    if value is not None:
+        monkeypatch.setenv("TOOLFRAME_OFFLINE", value)
+    monkeypatch.setenv("UV_OFFLINE", "0" if value == "1" else "1")
+    app = harness(tmp_path)
+    try:
+        expected = "1" if value == "1" else None
+        assert app.cli("offline").json() == [expected, expected]
     finally:
         app.close()

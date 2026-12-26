@@ -214,3 +214,22 @@ def test_wait(toolframe_application):
     report(process.returncode, stdout, stderr, 130 if interrupt else 124)
     assert not psutil.pid_exists(int(marker.read_text()))
     assert not list(tmp_path.glob("toolframe-test-run-*"))
+
+
+def test_offline_mode_reaches_runner_and_core(payload, tmp_path, monkeypatch):
+    monkeypatch.setenv("TOOLFRAME_OFFLINE", "1")
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    monkeypatch.setenv("UV_INDEX_URL", "https://private-test-value.invalid")
+    monkeypatch.setenv("UV_CONSTRAINT", "private-test-value")
+    payload["core_command"][-1] = "offline"
+    (tmp_path / "test_offline.py").write_text("""
+import os
+
+def test_offline(toolframe_application):
+    assert toolframe_application.status()["ready"]
+    assert os.environ["TOOLFRAME_OFFLINE"] == os.environ["UV_OFFLINE"] == "1"
+    assert "UV_INDEX_URL" not in os.environ
+    assert "UV_CONSTRAINT" not in os.environ
+""")
+    payload["pytest"] = "test_offline.py"
+    invoke(payload)

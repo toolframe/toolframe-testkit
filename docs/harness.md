@@ -35,6 +35,14 @@ and the selected tests. Testkit stops owned processes before removing the
 temporary home on completion, interruption or timeout. Run only trusted
 plugins and tests because their code has your operating system permissions.
 
+For an offline run, use `toolframe --offline --wheelhouse DIR test`. Supply
+wheels for Core, the adapter, the plugin and their dependencies, including
+the build backend when testing a source tree. Testkit preserves Core's
+`TOOLFRAME_OFFLINE=1` through the runner and private application and sets
+`UV_OFFLINE=1`. A missing dependency fails the run. The same Toolframe setting
+enables offline mode for the Python harness. Other user uv settings, including
+package indexes and caches, stay isolated.
+
 ## Test an installed plugin
 
 With uv and an installed `toolframe-core` or `toolframe` on PATH, run this
