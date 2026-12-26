@@ -4,6 +4,7 @@ import json
 import re
 
 _MASK = "[REDACTED]"
+_MAX_DEPTH = 64
 _FIELD = r"(?:password|passphrase|secret|token|credential|api[_-]?key|\bauthorization)"
 _SENSITIVE = re.compile(_FIELD + "$", re.IGNORECASE)
 _LABEL = _FIELD + r"""["']?\s*[:=]\s*"""
@@ -15,14 +16,16 @@ _ASSIGNMENT = re.compile(
     """
 )
 # Consume raw Authorization lines before looking for JSON inside their values.
+# An embedded object or array can have several layers of string escaping.
 _FRAGMENT = re.compile(
-    r'((?<![?&])\bauthorization[ \t]*[:=][ \t]*)[^\r\n]+|[\[{]|"(?=\s*[\[{])',
+    r"((?<![?&])\bauthorization[ \t]*[:=][ \t]*)[^\r\n]+"
+    r'|[\[{]|"(?=\s*(?:[\[{]|\\"))',
     re.IGNORECASE,
 )
 _DECODER = json.JSONDecoder()
 
 
-def _plain(text: str, token: str | None) -> str:
+def _plain(text: str, token: str | None, depth: int) -> str:
     # Some loggers escape a JSON message without its outer string quotes.
     if r"\"" in text:
         line = text.rstrip("\r\n")
@@ -31,7 +34,7 @@ def _plain(text: str, token: str | None) -> str:
         except json.JSONDecodeError:
             pass
         else:
-            clean = redact(decoded, token)
+            clean = redact(decoded, token, depth=depth + 1)
             if clean != decoded:
                 return json.dumps(clean)[1:-1] + text[len(line) :]
     text = re.sub(r"(?i)(Bearer\s+)[^\s\"'<>]+", r"\1[REDACTED]", text)
@@ -42,22 +45,42 @@ def _plain(text: str, token: str | None) -> str:
     )
 
 
-def _structured(value, token):
+def _structured(value, token, depth):
+    if depth >= _MAX_DEPTH:
+        return _MASK
     if isinstance(value, dict):
         return {
-            key: _MASK if _SENSITIVE.search(key) else _structured(item, token)
+            key: _MASK
+            if _SENSITIVE.search(key)
+            else _structured(item, token, depth + 1)
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [_structured(item, token) for item in value]
+        return [_structured(item, token, depth + 1) for item in value]
     if isinstance(value, str):
-        return redact(value, token)
+        return redact(value, token, depth=depth)
     return value
 
 
-def redact(text: str, token: str | None) -> str:
+def redact(text: str, token: str | None, *, depth: int = 0) -> str:
+    if depth >= _MAX_DEPTH:
+        return _MASK
     if token:
         text = text.replace(token, _MASK)
+
+    # A serialized string may itself contain a whole HTTP header. Keep the
+    # closing quote outside the header and preserve the original encoding depth.
+    stripped = text.strip()
+    if stripped.startswith('"') and stripped.endswith('"'):
+        try:
+            value = json.loads(stripped)
+        except json.JSONDecodeError:
+            pass
+        else:
+            clean = redact(value, token, depth=depth + 1)
+            if clean != value:
+                return text.replace(stripped, json.dumps(clean), 1)
+            return text
 
     # Decode one JSON fragment at a time. A diagnostic can contain a prefix,
     # a serialized exception in a string field, and more text after the object.
@@ -65,25 +88,28 @@ def redact(text: str, token: str | None) -> str:
     start = cursor = 0
     while match := _FRAGMENT.search(text, cursor):
         if match[1]:
-            parts.append(_plain(text[start : match.start()], token))
+            parts.append(_plain(text[start : match.start()], token, depth))
             parts.append(match[1] + _MASK)
             start = cursor = match.end()
             continue
         try:
             value, end = _DECODER.raw_decode(text, match.start())
+        except RecursionError:
+            # The decoder cannot establish the boundary of this fragment.
+            return json.dumps(_MASK) + text[len(text.rstrip("\r\n")) :]
         except json.JSONDecodeError:
             cursor = match.end()
             continue
         prefix = text[start : match.start()]
-        parts.append(_plain(prefix, token))
+        parts.append(_plain(prefix, token, depth))
         fragment = text[match.start() : end]
         if _BEFORE_JSON.search(prefix):
             fragment = _MASK
         else:
-            clean = _structured(value, token)
+            clean = _structured(value, token, depth + 1)
             if clean != value:
                 fragment = json.dumps(clean, indent=2 if "\n" in fragment else None)
         parts.append(fragment)
         start = cursor = end
-    parts.append(_plain(text[start:], token))
+    parts.append(_plain(text[start:], token, depth))
     return "".join(parts)

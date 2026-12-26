@@ -100,6 +100,51 @@ def test_cli_masks_entire_authorization_line_across_json_fragments(tmp_path, fra
     }
 
 
+@pytest.mark.parametrize(("layers", "prefix"), [(2, ""), (3, ""), (5, "detail: ")])
+def test_cli_preserves_serialized_json_layers_while_masking_fields(
+    tmp_path, layers, prefix
+):
+    message = {
+        "Authorization": "Basic sensitive",
+        "api_key": "sensitive",
+        "data": [{"password": "sensitive", "token": "sensitive", "code": 42}],
+    }
+    for _ in range(layers):
+        message = json.dumps(message)
+    payload = json.dumps({"message": prefix + message, "status": "failed"})
+    text = cli_diagnostic(tmp_path, "worker: " + payload + "\n")
+    assert text.startswith("worker: ") and text.endswith("\n")
+    parsed = json.loads(text.removeprefix("worker: "))
+    assert parsed["status"] == "failed"
+    assert parsed["message"].startswith(prefix)
+    details = parsed["message"].removeprefix(prefix)
+    for _ in range(layers):
+        details = json.loads(details)
+    assert details == {
+        "Authorization": "[REDACTED]",
+        "api_key": "[REDACTED]",
+        "data": [{"password": "[REDACTED]", "token": "[REDACTED]", "code": 42}],
+    }
+
+
+def test_cli_keeps_serialized_header_messages_valid_json(tmp_path):
+    detail = 'request: Authorization: Digest realm="[]", response="sensitive"'
+    payload = json.dumps({"message": json.dumps(detail), "status": 401})
+    parsed = json.loads(cli_diagnostic(tmp_path, payload))
+    assert json.loads(parsed["message"]) == "request: Authorization: [REDACTED]"
+    assert parsed["status"] == 401
+
+
+def test_cli_fails_closed_on_excessively_nested_json(tmp_path):
+    nested = "[" * 2000 + '{"token":"sensitive"}' + "]" * 2000
+    text = cli_diagnostic(tmp_path, nested + "\n")
+    value = json.loads(text)
+    while isinstance(value, list):
+        (value,) = value
+    assert value == "[REDACTED]"
+    assert text.endswith("\n")
+
+
 def test_cli_output_redacts_owned_token_and_teardown_keeps_logs(tmp_path):
     app = harness(tmp_path)
     home = app.home
