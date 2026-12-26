@@ -177,3 +177,19 @@ def test_python_command_preserves_venv_symlink(tmp_path):
         assert app.core_command[0] == str(python)
     finally:
         app.close()
+
+
+def test_output_masks_named_credentials_and_url_authentication(tmp_path):
+    app = harness(tmp_path)
+    try:
+        text = app._redact(
+            '{"api_key": "sensitive api key", "password": "sensitive password"}\n'
+            "https://user:sensitive@host?token=sensitive&next=ok\n"
+            "access_token=sensitive client_secret=sensitive"
+        )
+        assert "sensitive" not in text
+        assert "next=ok" in text
+        assert text.count("[REDACTED]") == 6
+        assert app._redact('{"token": 123}') == '{"token": "[REDACTED]"}'
+    finally:
+        app.close()

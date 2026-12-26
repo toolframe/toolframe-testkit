@@ -222,3 +222,53 @@ def test_real_core_authorizes_services_and_retains_fixture_data(request):
         "records": [{"id": 1, "body": "persistent record"}],
         "count": 1,
     }
+
+
+def test_adapter_runs_selected_record_operation(request, tmp_path):
+    """Run a consumer's pytest node against the adapter's installed fixture."""
+    import json
+    import subprocess
+    import sys
+
+    _, fixture = _configured_wheels()
+    # Reuse the same explicit command (including any offline wrapper) and links
+    # as the lower-level scenario, without starting another Core.
+    configured = request.getfixturevalue("toolframe_harness_factory")()
+    test = tmp_path / "test_records.py"
+    test.write_text("""
+def test_append(toolframe_application):
+    app = toolframe_application
+    assert app.plugin_id == "fixture-records"
+    result = app.service_call(
+        app.plugin_id, "fixture-records.records", "append",
+        {"body": "isolated"}, management=True,
+    )
+    assert result.status_code == 200
+    assert result.json() == {"id": 1, "body": "isolated"}
+
+def test_unselected():
+    assert False
+""")
+    payload = {
+        "schema_version": 1,
+        "source": str(fixture.resolve()),
+        "cwd": str(tmp_path),
+        "core_command": list(configured.core_command),
+        "find_links": list(configured.find_links),
+        "output_directory": str(configured.output_directory),
+        "timeout": 120,
+        "pytest": "test_records.py::test_append",
+        "uv": None,
+    }
+    result = subprocess.run(
+        [Path(sys.executable).with_name("toolframe-test-adapter")],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        timeout=140,
+    )
+    report = json.loads(result.stdout)
+    assert report["status"] == "passed", report
+    assert report["exit_code"] == result.returncode == 0
+    assert report["plugin_id"] == _FIXTURE_PLUGIN
+    assert "pytest" in report["checks"]

@@ -16,6 +16,8 @@ from .application import installed_application
 from .contracts import check_definition
 from .harness import ApplicationHarness
 
+_APPLICATION = pytest.StashKey[ApplicationHarness]()
+
 
 def pytest_addoption(parser):
     group = parser.getgroup("toolframe")
@@ -93,6 +95,11 @@ def _command(value):
 @pytest.fixture
 def toolframe_application(request, toolframe_harness_factory):
     """Start a private app, optionally with the requested plugin ready to test."""
+    running = request.config.stash.get(_APPLICATION, None)
+    if running is not None:
+        yield running
+        return
+
     option = request.config.getoption
     source = option("--toolframe-source")
     if source is None:

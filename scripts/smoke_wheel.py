@@ -22,6 +22,10 @@ from toolframe_testkit import ResourceExample, ServiceExample, check_definition
 
 distribution = metadata.distribution("toolframe-testkit")
 assert distribution.version == sys.argv[1]
+adapter, = [entry for entry in distribution.entry_points
+            if entry.group == "console_scripts"
+            and entry.name == "toolframe-test-adapter"]
+assert callable(adapter.load())
 assert importlib.util.find_spec("toolframe_core") is None
 assert importlib.util.find_spec("pytest") is None
 assert "pytest" not in sys.modules

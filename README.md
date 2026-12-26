@@ -35,13 +35,24 @@ def test_plugin_contract():
 ```
 
 Replace `my_plugin.definition` with your package's module, then run `pytest`.
-The SDK is installed as a dependency. For installed-application tests, follow the
-[harness guide](docs/harness.md) and explicitly enable the pytest integration.
+The SDK is installed as a dependency.
 
-**Scope:** Testkit does not install Core or load a pytest plugin automatically.
-You select the Core command and private test home. Contract checks validate
-definitions and supplied examples; browser flows, provider protocols and external
-services need separate acceptance tests.
+## Test a local plugin
+
+Testkit 0.3.0 provides the default adapter for Core builds with `toolframe test`.
+Run this in a trusted plugin directory with uv available. If the adapter version
+is unavailable on PyPI, supply its wheel with `--find-links DIR`.
+
+```sh
+toolframe test --json
+```
+
+The default checks cover installation, contract preflight and readiness. Add
+`--pytest tests/test_plugin.py::test_ready` to run a specific test. See the
+[harness guide](docs/harness.md) for the fixture and Python examples.
+
+Testkit uses a separately installed Core. The Python API works without pytest.
+Browser flows, provider protocols and external services need their own tests.
 
 ## Guides
 

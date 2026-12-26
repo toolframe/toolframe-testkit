@@ -29,9 +29,11 @@ Run the package checks from this repository:
 uv build --no-sources
 ```
 
-The normal unit suite uses a fake command for process-boundary behavior and does
-not start Core. The fixture plugin under
-`tests/assets/service-plugin` is a separately packaged business plugin named
+The normal unit suite uses a fake command for CLI and HTTP behavior.
+It exercises the installed adapter script, explicit selectors, deadlines,
+interruption, descendant cleanup and output redaction without starting Core.
+The fixture plugin under `tests/assets/service-plugin` is a separately packaged
+business plugin named
 `toolframe-testkit-fixture` (fixture id `fixture-records`). It uses the public
 SDK and SQLite storage contract and is a test asset, not part of the testkit
 production wheel.
@@ -62,7 +64,11 @@ export TOOLFRAME_TESTKIT_FIXTURE_WHEEL="$PWD/build/wheelhouse/toolframe_testkit_
   --toolframe-output-directory build/installed-core
 ```
 
-The scenario checks public listing, anonymous privileged-call denial
+The adapter scenario runs a selected pytest node against the installed
+records wheel. It verifies that `toolframe_application` can append an
+authenticated record in a fresh SQLite store.
+
+The lower-level scenario checks public listing, anonymous privileged-call denial
 (`401 authentication_required`), management authorization (`200`), internal-call
 denial (`403 forbidden`), public write denial (`403 forbidden`), schema rejection
 (`400 handler_failed` at the Core 0.6 boundary), durable append, reload, disable,

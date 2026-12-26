@@ -1,5 +1,40 @@
 # Installed application harness
 
+## Run from Core
+
+With a Core build that lists `test` in its help, run these commands in a
+trusted plugin project. Use `--find-links DIR` to supply a local Testkit
+0.3.0 wheel if needed.
+
+```sh
+toolframe test
+toolframe test . --pytest tests/test_plugin.py::test_ready --json
+```
+
+The first command checks installation, contract preflight and readiness.
+The second also runs the following test saved in `tests/test_plugin.py`.
+
+```python
+def test_ready(toolframe_application):
+    assert toolframe_application.status()["ready"]
+```
+
+Core installs the default `toolframe-testkit[pytest]==0.3.0` adapter for the
+run. Its `toolframe-test-adapter` entry point implements protocol v1. A single
+test file, directory or node ID resolves from the caller's working directory,
+including when the plugin source is a wheel. All selected tests share the
+application that passed the checks. The adapter supplies the fixture, adds
+the project and its `src` directory (or the selected wheel) to the test import
+path, and disables automatic pytest plugin loading and project pytest options.
+Use direct pytest for suites needing extra test dependencies or custom options.
+
+Each run owns a fresh home, credentials, processes and loopback port. Testkit
+retains a summary and redacted Core logs in the reported directory. It omits
+raw pytest output, including assertion values. The run deadline covers setup
+and the selected tests. Testkit stops owned processes before removing the
+temporary home on completion, interruption or timeout. Run only trusted
+plugins and tests because their code has your operating system permissions.
+
 ## Test an installed plugin
 
 With uv and an installed `toolframe-core` or `toolframe` on PATH, run this
@@ -119,12 +154,7 @@ application. Run it in the plugin directory with Core and uv on PATH.
 pytest -p toolframe_testkit.pytest_plugin --toolframe-source . tests/test_plugin.py
 ```
 
-```python
-def test_plugin(toolframe_application):
-    app = toolframe_application
-    assert app.status()["ready"]
-    assert any(row["id"] == app.plugin_id for row in app.status()["plugins"])
-```
+The [same test](#run-from-core) works with this command.
 
 `--toolframe-source` accepts a local directory or wheel.
 `--toolframe-timeout` sets the setup deadline in seconds.

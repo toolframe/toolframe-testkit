@@ -163,6 +163,8 @@ def main():
                 "no:cacheprovider",
                 "--basetemp",
                 ROOT / "build/release-tests",
+                "tests/test_adapter.py",
+                "tests/test_application.py",
                 "tests/test_harness_process.py",
                 "tests/test_harness_http.py",
                 "tests/test_pytest_plugin.py",
