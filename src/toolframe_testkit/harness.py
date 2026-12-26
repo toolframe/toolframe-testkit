@@ -43,7 +43,7 @@ class CLIResult:
 
 
 def _positive(value: float, name: str) -> float:
-    if not math.isfinite(value) or value <= 0:
+    if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be finite and positive")
     return value
 
@@ -131,7 +131,8 @@ class ApplicationHarness:
         executable = shutil.which(command[0]) if command else None
         if not executable:
             raise ValueError("Supply an available installed Core command or binary")
-        command[0] = str(Path(executable).resolve())
+        # Resolving a venv's Python symlink would execute the base interpreter.
+        command[0] = str(Path(executable).absolute())
         if port is not None and not 1 <= port <= 65535:
             raise ValueError("port must be between 1 and 65535")
         self.startup_timeout = _positive(startup_timeout, "startup_timeout")
@@ -197,6 +198,18 @@ class ApplicationHarness:
         self._initialized = False
         self._closed = False
         self._log_counter = 0
+        self.plugin_id: str | None = None
+        self._setup_deadline: float | None = None
+
+    def _bounded(self, timeout: float) -> float:
+        if self._setup_deadline is None:
+            return timeout
+        remaining = self._setup_deadline - time.monotonic()
+        if remaining <= 0:
+            raise HarnessTimeout(
+                f"Application setup deadline expired; output: {self.output_directory}"
+            )
+        return min(timeout, remaining)
 
     @property
     def home(self) -> Path:
@@ -309,11 +322,14 @@ class ApplicationHarness:
         watch = _ProcessWatch(process)
         expired = False
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
+            stdout, stderr = process.communicate(timeout=self._bounded(timeout))
         except subprocess.TimeoutExpired:
             expired = True
             self._terminate(process, watch)
             stdout, stderr = process.communicate(timeout=5)
+        except BaseException:
+            self._terminate(process, watch)
+            raise
         else:
             self._terminate(process, watch)
         clean_stdout = self._redact(stdout.decode("utf-8", errors="replace"))
@@ -373,8 +389,8 @@ class ApplicationHarness:
             )
             reader.start()
             self._reader_threads.append(reader)
-        deadline = time.monotonic() + self.startup_timeout
         try:
+            deadline = time.monotonic() + self._bounded(self.startup_timeout)
             while time.monotonic() < deadline:
                 self._alive()
                 try:
@@ -436,6 +452,8 @@ class ApplicationHarness:
         # to an external target; consumers may inspect Location themselves.
         if kwargs.pop("follow_redirects", False):
             raise ValueError("Harness requests must not follow redirects")
+        if self._setup_deadline is not None:
+            kwargs["timeout"] = self._bounded(kwargs.get("timeout", 5))
         return self._client.request(method, path, headers=headers, **kwargs)
 
     def status(self) -> dict:

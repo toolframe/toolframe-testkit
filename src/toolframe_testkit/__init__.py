@@ -1,5 +1,6 @@
 """Developer checks at Toolframe's public SDK, CLI and HTTP boundaries."""
 
+from .application import installed_application
 from .contracts import (
     ContractCheckError,
     ContractIssue,
@@ -22,4 +23,5 @@ __all__ = [
     "ResourceExample",
     "ServiceExample",
     "check_definition",
+    "installed_application",
 ]

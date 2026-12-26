@@ -146,3 +146,34 @@ def test_install_plugin_resolves_wheel_in_callers_directory(tmp_path, monkeypatc
         assert result.json()["source"] == str(wheel)
     finally:
         app.close()
+
+
+def test_cli_interrupt_cleans_process(tmp_path, monkeypatch):
+    import subprocess
+
+    app = harness(tmp_path)
+    processes = []
+
+    def interrupt(process, *args, **kwargs):
+        processes.append(process)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            app.cli("wait")
+        assert processes[0].poll() is not None
+    finally:
+        app.close()
+
+
+def test_python_command_preserves_venv_symlink(tmp_path):
+    python = tmp_path / "venv python"
+    python.symlink_to(sys.executable)
+    app = ApplicationHarness(
+        [str(python), "-I", "-m", "core"], output_directory=tmp_path
+    )
+    try:
+        assert app.core_command[0] == str(python)
+    finally:
+        app.close()

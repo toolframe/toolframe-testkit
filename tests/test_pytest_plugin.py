@@ -29,3 +29,27 @@ def test_cleaned():
 """)
     result = pytester.runpytest("-q")
     result.assert_outcomes(passed=2)
+
+
+def test_source_prepares_fixture_and_finds_core_on_path(pytester, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    peer = Path(__file__).parent / "assets/fake_core.py"
+    command = pytester.path / "toolframe-core"
+    command.write_text(
+        f"#!{sys.executable}\nimport os, sys\n"
+        f"os.execv(sys.executable, [sys.executable, {str(peer)!r}, "
+        "'basic', *sys.argv[1:]])\n"
+    )
+    command.chmod(0o700)
+    monkeypatch.setenv("PATH", str(pytester.path))
+    pytester.makepyfile("""
+def test_example(toolframe_application):
+    assert toolframe_application.plugin_id == "example"
+    assert toolframe_application.status()["ready"]
+""")
+    result = pytester.runpytest(
+        "-p", "toolframe_testkit.pytest_plugin", "--toolframe-source", "."
+    )
+    result.assert_outcomes(passed=1)

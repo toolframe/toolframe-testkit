@@ -1,5 +1,36 @@
 # Installed application harness
 
+## Test an installed plugin
+
+With uv and an installed `toolframe-core` or `toolframe` on PATH, run this
+from a trusted plugin project using Testkit 0.3.0 or later. The Python API
+does not require pytest.
+
+```python
+from toolframe_testkit import installed_application
+
+with installed_application(".") as app:
+    assert app.status()["ready"]
+    print(app.plugin_id, app.output_directory)
+```
+
+Pass a local plugin directory or wheel as `source` (default `"."`).
+Testkit starts a private Core, installs the plugin disabled, and checks Core's
+preflight result for that installed candidate. When the plugin requires
+`toolframe.sql`, Testkit adds `toolframe-sql-sqlite==0.4.2` in the same
+application. Other required services must be composed explicitly using the
+[lower-level harness](#compose-an-application). Testkit enables the plugin
+and verifies that the same candidate is active, healthy and unblocked, with
+Core ready. The context manager leaves business operations to the test and
+removes the application on exit, including when a test raises.
+
+The optional `timeout` (120 seconds) covers setup through readiness.
+`core_command` overrides discovery, which prefers `toolframe-core` over
+`toolframe`. Use `find_links`, `uv_command` and `output_directory` as described
+below. Logs default to a unique directory under `build/toolframe-testkit`.
+
+## Compose an application
+
 `ApplicationHarness` runs an explicitly selected installed Core command against
 a fresh private home. It composes the home with the public `init` and `serve`
 CLI actions, waits for the public readiness endpoint, and communicates through
@@ -80,6 +111,24 @@ part of the test contract rather than hiding them in helper behavior.
 
 ## Pytest integration
 
+Install the `[pytest]` extra. With Testkit 0.3.0 or later the following
+command gives each test that requests `toolframe_application` its own prepared
+application. Run it in the plugin directory with Core and uv on PATH.
+
+```sh
+pytest -p toolframe_testkit.pytest_plugin --toolframe-source . tests/test_plugin.py
+```
+
+```python
+def test_plugin(toolframe_application):
+    app = toolframe_application
+    assert app.status()["ready"]
+    assert any(row["id"] == app.plugin_id for row in app.status()["plugins"])
+```
+
+`--toolframe-source` accepts a local directory or wheel.
+`--toolframe-timeout` sets the setup deadline in seconds.
+
 The package has no automatic `pytest11` entry point. Load the plugin explicitly
 in `conftest.py` or with `pytest -p toolframe_testkit.pytest_plugin`:
 
@@ -89,8 +138,9 @@ pytest_plugins = ["toolframe_testkit.pytest_plugin"]
 
 `toolframe_definition_checker` exposes `check_definition`. The
 `toolframe_harness_factory` fixture creates harnesses with keyword overrides and
-closes every harness at test teardown. `toolframe_application` creates and
-starts one harness, skipping when no Core command is supplied. The command-line
+closes every harness at test teardown. Without `--toolframe-source`,
+`toolframe_application` starts an empty harness and skips when no Core
+command is supplied. The command-line
 options are `--toolframe-core-command`, repeatable `--toolframe-find-links`, and
 `--toolframe-output-directory` (default `build/toolframe-testkit`).
 
