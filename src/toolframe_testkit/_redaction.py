@@ -28,6 +28,19 @@ _DECODER = json.JSONDecoder()
 _JSON_START = re.compile(rb'[\[{](?=\s*(?:$|["\[{\d-]|true|false|null))')
 
 
+def _serialized_line(line: bytes) -> bool:
+    # Some loggers omit the outer quotes of a JSON string.
+    if not line.lstrip().startswith(b'"'):
+        if b'\\"' not in line:
+            return False
+        line = b'"' + line.rstrip(b"\r\n") + b'"'
+    try:
+        json.loads(line)
+    except ValueError:
+        return False
+    return True
+
+
 def diagnostic_records(stream):
     """Yield complete lines or JSON records for redaction, never partial values."""
     pending = bytearray()
@@ -37,6 +50,11 @@ def diagnostic_records(stream):
         previous = len(pending)
         if previous + len(line) > _MAX_RECORD_BYTES:
             discard = True
+        # Let the redactor inspect complete strings before counting brackets
+        # that may be part of the message.
+        if not depth and not discard and _serialized_line(line):
+            yield line.decode("utf-8", errors="replace")
+            continue
         if not discard:
             pending.extend(line)
         # Keep tracking delimiters even after dropping an oversized record.

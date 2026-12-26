@@ -321,6 +321,25 @@ def test_server_masks_pretty_json_and_preserves_neighboring_logs(tmp_path):
         }
 
 
+@pytest.mark.parametrize("quoted", [True, False], ids=["quoted", "escaped"])
+@pytest.mark.parametrize("authorization", [False, True], ids=["safe", "credential"])
+def test_server_keeps_serialized_diagnostics_on_one_line(
+    tmp_path, quoted, authorization
+):
+    headers = [["Accept", "text/plain"]]
+    if authorization:
+        headers.append(["Authorization", "Basic sensitive"])
+    encoded = json.dumps(json.dumps({"headers": headers, "status": 200}))
+    line = encoded if quoted else "error: " + encoded[1:-1]
+    for log in serve_logs(tmp_path, f"before\n{line}\nafter\n"):
+        before, message, after = log.splitlines()
+        assert (before, after) == ("before", "after")
+        if not authorization:
+            assert message == line
+        else:
+            assert message == line.replace("Basic sensitive", "[REDACTED]")
+
+
 @pytest.mark.parametrize(
     "record",
     [
