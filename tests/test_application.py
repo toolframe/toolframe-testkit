@@ -19,6 +19,26 @@ def application(tmp_path, mode, **kwargs):
     )
 
 
+def test_loopback_peer_starts_without_reverse_dns(tmp_path):
+    guarded_peer = """
+import runpy, sys
+
+def reject_reverse_dns(event, args):
+    if event == "socket.gethostbyaddr":
+        raise AssertionError("Unexpected reverse DNS lookup in the test peer")
+
+sys.addaudithook(reject_reverse_dns)
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    with installed_application(
+        tmp_path,
+        core_command=[sys.executable, "-c", guarded_peer, str(PEER), "basic"],
+        output_directory=tmp_path / "output",
+    ) as app:
+        assert app.status()["ready"]
+
+
 @pytest.mark.parametrize("mode", ["basic", "sql", "warming"])
 def test_prepares_only_required_providers(tmp_path, mode, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "do-not-inherit")

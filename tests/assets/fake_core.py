@@ -3,6 +3,7 @@
 import json
 import os
 import secrets
+import socketserver
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -18,6 +19,14 @@ if mode == "offline":
     assert os.environ["TOOLFRAME_OFFLINE"] == os.environ["UV_OFFLINE"] == "1"
     assert not {"UV_INDEX_URL", "UV_CONSTRAINT"} & os.environ.keys()
 assert not {"TOOLFRAME_HOME", "DATABASE_URL", "PYTEST_ADDOPTS"} & os.environ.keys()
+
+
+class LoopbackServer(HTTPServer):
+    def server_bind(self):
+        # Avoid HTTPServer's reverse DNS lookup during the readiness deadline.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "localhost"
+        self.server_port = self.server_address[1]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -47,7 +56,7 @@ if args[0] == "init":
 elif args[0] == "serve":
     if mode == "startup-error":
         sys.exit("Bearer startup-secret")
-    server = HTTPServer(("127.0.0.1", int((home / "port").read_text())), Handler)
+    server = LoopbackServer(("127.0.0.1", int((home / "port").read_text())), Handler)
     server.serve_forever()
 else:
     if mode == "slow":
