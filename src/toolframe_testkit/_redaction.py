@@ -4,7 +4,7 @@ import json
 import re
 
 _MASK = "[REDACTED]"
-_FIELD = r"(?:password|passphrase|secret|token|credential|api[_-]?key)"
+_FIELD = r"(?:password|passphrase|secret|token|credential|api[_-]?key|\bauthorization)"
 _SENSITIVE = re.compile(_FIELD + "$", re.IGNORECASE)
 _LABEL = _FIELD + r"""["']?\s*[:=]\s*"""
 _BEFORE_JSON = re.compile(_LABEL + r"\Z", re.IGNORECASE)
@@ -14,6 +14,8 @@ _ASSIGNMENT = re.compile(
     ("(?:\\.|[^"\\])*"|'[^']*'|[^\s&,"'<>}}\]]+)
     """
 )
+# A raw HTTP header can include an arbitrary scheme and several parameters.
+_AUTH_HEADER = re.compile(r"(?i)((?<![?&])\bauthorization[ \t]*[:=][ \t]*)[^\r\n]+")
 _DECODER = json.JSONDecoder()
 
 
@@ -31,10 +33,11 @@ def _plain(text: str, token: str | None) -> str:
                 return json.dumps(clean)[1:-1] + text[len(line) :]
     text = re.sub(r"(?i)(Bearer\s+)[^\s\"'<>]+", r"\1[REDACTED]", text)
     text = re.sub(r"(://)[^\s/@]+@", r"\1[REDACTED]@", text)
-    return _ASSIGNMENT.sub(
+    text = _ASSIGNMENT.sub(
         lambda m: m[1] + ('"[REDACTED]"' if '"' in m[1] or m[2][0] == '"' else _MASK),
         text,
     )
+    return _AUTH_HEADER.sub(r"\1[REDACTED]", text)
 
 
 def _structured(value, token):

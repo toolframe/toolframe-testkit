@@ -199,9 +199,10 @@ terminates only that owned tree. It does not kill processes by global PID/name.
 The harness masks its management token, bearer credentials, URL user info
 and common credential fields such as `password`, `api_key` and `token` in
 `CLIResult` and retained logs. It also checks nested JSON and serialized
-error messages, preserving other fields for diagnosis. Keep secrets out of
-plugin output. Custom formats and arbitrary plugin logs can still expose
-sensitive values.
+error messages, preserving other fields for diagnosis. It masks the entire
+`Authorization` header value regardless of casing or authentication scheme.
+Keep secrets out of plugin output. Custom formats and arbitrary plugin logs
+can still expose sensitive values.
 
 ## MCP clients
 

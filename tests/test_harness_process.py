@@ -19,6 +19,7 @@ diagnostic = json.dumps({
     "error": {"code": "handler_failed", "message": details +
               "; passphrase=sensitive; https://user:sensitive@host; Bearer sensitive"},
     "items": [{"client_secret": {"nested": "sensitive"}, "token_count": 2}],
+    "headers": {"Authorization": "Basic sensitive", "Accept": "application/json"},
     "nested": json.dumps({"message": details}),
 })
 if command == "init":
@@ -96,6 +97,10 @@ def test_cli_redacts_nested_json_without_losing_diagnostics(tmp_path):
     assert json.loads(result.output_file.read_text().split("[stderr]")[0]) == parsed
     assert parsed["items"] == [{"client_secret": "[REDACTED]", "token_count": 2}]
     assert parsed["error"]["code"] == "handler_failed"
+    assert parsed["headers"] == {
+        "Authorization": "[REDACTED]",
+        "Accept": "application/json",
+    }
     message = parsed["error"]["message"]
     assert "https://[REDACTED]@host" in message and "Bearer [REDACTED]" in message
     expected = {
@@ -236,11 +241,13 @@ def test_output_masks_named_credentials_and_url_authentication(tmp_path):
         text = app._redact(
             '{"api_key": "sensitive api key", "password": "sensitive password"}\n'
             "https://user:sensitive@host?token=sensitive&next=ok\n"
-            "access_token=sensitive client_secret=sensitive"
+            "access_token=sensitive client_secret=sensitive\n"
+            "https://host?authorization=sensitive&request=keep"
         )
         assert "sensitive" not in text
         assert "next=ok" in text
-        assert text.count("[REDACTED]") == 6
+        assert "request=keep" in text
+        assert text.count("[REDACTED]") == 7
         assert app._redact('{"token": 123}') == '{"token": "[REDACTED]"}'
     finally:
         app.close()
@@ -269,5 +276,33 @@ def test_escaped_diagnostics_and_structured_credentials(tmp_path):
         assert (
             app._redact('credential={"value": "sensitive"}') == "credential=[REDACTED]"
         )
+    finally:
+        app.close()
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("Authorization", "Basic cWE6c3ludGhldGlj"),
+        ("AUTHORIZATION", "bEaReR sensitive"),
+        ("aUtHoRiZaTiOn", "Custom sensitive"),
+        ("authorization", 'Digest user="sensitive", response="sensitive"'),
+    ],
+)
+def test_authorization_values_are_masked_regardless_of_scheme(tmp_path, field, value):
+    app = harness(tmp_path)
+    try:
+        headers = json.dumps({field: value, "Accept": "application/json"})
+        expected = {field: "[REDACTED]", "Accept": "application/json"}
+        assert json.loads(app._redact(headers)) == expected
+        message = json.dumps({"error": "Request failed " + headers, "status": 401})
+        nested = json.dumps({"message": message})
+        clean = json.loads(json.loads(app._redact(nested))["message"])
+        assert clean["status"] == 401
+        assert json.loads(clean["error"].removeprefix("Request failed ")) == expected
+        escaped = json.dumps(headers)[1:-1]
+        assert json.loads(json.loads('"' + app._redact(escaped) + '"')) == expected
+        text = f"{field}: {value}\r\nAccept: application/json"
+        assert app._redact(text) == f"{field}: [REDACTED]\r\nAccept: application/json"
     finally:
         app.close()
