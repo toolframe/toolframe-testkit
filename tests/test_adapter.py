@@ -256,3 +256,10 @@ def test_offline(toolframe_application):
 """)
     payload["pytest"] = "test_offline.py"
     invoke(payload)
+
+
+def test_missing_required_provider_is_a_setup_error(payload):
+    payload["core_command"][-1] = "missing"
+    payload["timeout"] = 4
+    result = invoke(payload, 2)
+    assert "provider" in result["summary"] and "adapter" in result["summary"]

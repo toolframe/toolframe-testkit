@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from .application import installed_application
+from .application import _MissingProvider, installed_application
 from .harness import ApplicationHarness, HarnessTimeout
 
 
@@ -140,6 +140,8 @@ def main():
     output = Path.cwd() / "outcome.json"
     try:
         result = _run(json.load(sys.stdin.buffer))
+    except _MissingProvider:
+        result = {"status": "error", "summary": _MissingProvider.summary}
     except HarnessTimeout:
         result = {"status": "timeout", "summary": "Application setup timed out."}
     except KeyboardInterrupt:

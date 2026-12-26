@@ -27,6 +27,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.endswith("/status"):
             report["plugins"] = list(json.loads(state.read_text()).values())
             report["ready"] = mode != "not-ready"
+            if mode == "warming" and (home / "warming").exists():
+                report["plugins"][0]["healthy"] = False
+                report["ready"] = False
+                (home / "warming").unlink()
         self.send_response(200)
         self.end_headers()
         self.wfile.write(json.dumps(report).encode())
@@ -55,8 +59,10 @@ else:
         plugin = "sql-sqlite" if storage else "example"
         enabled = "--enable" in args
         blockers = {}
-        if mode == "sql" and not storage:
+        if mode in {"sql", "sql-and-missing"} and not storage:
             blockers = {plugin: ["toolframe.sql", "live_sql_history"]}
+        if mode in {"missing", "sql-and-missing"} and not storage:
+            blockers.setdefault(plugin, []).append("other.records")
         rows[plugin] = {
             "id": plugin,
             "healthy": enabled,
@@ -71,9 +77,17 @@ else:
         }
     else:
         assert args[1:] == ["enable", "example"]
-        assert mode != "sql" or rows["sql-sqlite"]["healthy"]
+        if mode in {"sql", "sql-and-missing"}:
+            assert rows["sql-sqlite"]["healthy"]
         plugin = "example"
-        rows[plugin].update(healthy=True, active="v2" if mode == "stale" else "v1")
+        if mode == "warming":
+            (home / "warming").touch()
+        blocked = mode in {"missing", "sql-and-missing"}
+        rows[plugin].update(
+            healthy=not blocked,
+            blocked_by=["other.records"] if blocked else [],
+            active=None if blocked else ("v2" if mode == "stale" else "v1"),
+        )
     state.write_text(json.dumps(rows))
     print(
         json.dumps(

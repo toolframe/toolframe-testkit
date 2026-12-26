@@ -64,10 +64,13 @@ Pass a local plugin directory or wheel as `source` (default `"."`).
 Testkit starts a private Core, installs the plugin disabled, and checks Core's
 preflight result for that installed candidate. When the plugin requires
 `toolframe.sql`, Testkit adds `toolframe-sql-sqlite==0.4.2` in the same
-application. Other required services must be composed explicitly using the
-[lower-level harness](#compose-an-application). Testkit enables the plugin
-and verifies that the same candidate is active, healthy and unblocked, with
-Core ready. The context manager leaves business operations to the test and
+application. After enabling the plugin, Testkit checks Core's live list of
+missing services before waiting for readiness. A missing required provider
+raises `HarnessError` and the adapter exits with code 2. Check the Core logs
+for the service name and install its provider with the
+[lower-level harness](#compose-an-application) or use a custom adapter.
+Testkit verifies that the same candidate is active, healthy and unblocked,
+with Core ready. The context manager leaves business operations to the test and
 removes the application on exit, including when a test raises.
 
 The optional `timeout` (120 seconds) covers setup through readiness.

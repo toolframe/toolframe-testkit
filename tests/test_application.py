@@ -19,7 +19,7 @@ def application(tmp_path, mode, **kwargs):
     )
 
 
-@pytest.mark.parametrize("mode", ["basic", "sql"])
+@pytest.mark.parametrize("mode", ["basic", "sql", "warming"])
 def test_prepares_only_required_providers(tmp_path, mode, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "do-not-inherit")
     monkeypatch.setenv("TOOLFRAME_HOME", str(tmp_path))
@@ -49,3 +49,13 @@ def test_autodiscovery_requires_an_installed_core(tmp_path, monkeypatch):
         installed_application(tmp_path),
     ):
         pytest.fail("Missing Core")
+
+
+@pytest.mark.parametrize("mode", ["missing", "sql-and-missing"])
+def test_unavailable_provider_fails_setup_without_polling(tmp_path, mode):
+    with (
+        pytest.raises(HarnessError, match="provider") as failure,
+        application(tmp_path, mode, timeout=3),
+    ):
+        pytest.fail("A plugin with a missing provider cannot be ready")
+    assert not isinstance(failure.value, HarnessTimeout)

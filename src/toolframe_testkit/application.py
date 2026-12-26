@@ -22,6 +22,13 @@ from .harness import (
 _SQLITE = "pypi:toolframe-sql-sqlite==0.4.2"
 
 
+class _MissingProvider(HarnessError):
+    summary = (
+        "A required service is missing. Check Core logs and supply its provider "
+        "with ApplicationHarness or a custom adapter."
+    )
+
+
 def _operation(result: CLIResult) -> dict:
     payload = result.json()
     if payload.get("status") != "succeeded" or not isinstance(
@@ -58,9 +65,18 @@ def _install(app: ApplicationHarness, source: Path) -> str:
     enabled = _operation(app.plugin_action("enable", plugin_id))
     if enabled.get("plugin_id") != plugin_id:
         raise HarnessError("Core did not enable the selected plugin")
-    app.wait_for_plugin(plugin_id)
+    # Preflight records the graph before SQLite is installed. After enable,
+    # the live graph identifies any requirements this application cannot meet.
     report = app.status()
     row = _candidate(report, plugin_id, candidate)
+    if row.get("blocked_by"):
+        raise _MissingProvider(
+            f"{_MissingProvider.summary} Output: {app.output_directory}"
+        )
+    if row.get("healthy") is not True:
+        app.wait_for_plugin(plugin_id)
+        report = app.status()
+        row = _candidate(report, plugin_id, candidate)
     if (
         report.get("core") != "ready"
         or report.get("ready") is not True
